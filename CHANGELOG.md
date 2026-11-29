@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/elichai/better-hex/compare/v1.1.1...v2.0.0) - 2026-11-29
+
+### Added
+
+- accept spaces and underscores in hex macro
+
+### Fixed
+
+- mark backend::decode_no_length_check as unsafe fn
+- check even length before allocating and complete container trait impls
+- drop unused serde derive/alloc features and docs.rs all-features
+- make slice_as_uninit_mut unsafe and simplify MaybeUninit helpers
+- enforce target_feature on x86 bench_internals and use unsigned accumulators
+
+### Other
+
+- *(deps)* bump the cargo-minor-patch group across 1 directory with 9 updates
+- *(scalar)* accumulate check_inner in u16 to avoid x86 partial-register stall
+- add throughput comparison chart against other hex crates
+- *(neon)* restore encode control flow to avoid small-input regression
+- *(bench)* avoid udiv in Buffers::next
+- *(x86)* drop 32-byte AVX-512BW decode tail to avoid ZMM on short inputs
+- strengthen CT/property/edge coverage and clean up benches and docs
+- remove transmute in platform cache and improve HexStr/HexDisplay ergonomics
+- optimize SIMD check/decode paths, inline backend::check, avoid zeroing in const decode
+- refresh fuzz lockfile in release-plz PRs
+- check both lockfiles and fix stale fuzz lockfile
+- strengthen hex literal normalization coverage
+
 ### Added
 
 - `hex!` accepts spaces, tabs, and underscores as formatting separators,
