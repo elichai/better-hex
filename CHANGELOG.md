@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1](https://github.com/elichai/better-hex/compare/v1.2.0...v1.2.1) - 2026-11-29
+
+### Other
+
+- *(deps)* bump crabgrind from 0.2.6 to 0.6.0 ([#22](https://github.com/elichai/better-hex/pull/22))
+
 ## [1.2.0](https://github.com/elichai/better-hex/compare/v1.1.1...v1.2.0) - 2026-11-29
 
 ### Added
