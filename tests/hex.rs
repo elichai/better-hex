@@ -81,5 +81,7 @@ fn caller_constants_are_visible_in_macro_arguments() {
     const BYTES: &str = "ad";
     const STRINGS: [&str; 2] = ["be", "ef"];
     const LEN: usize = STRINGS.len();
-    assert_eq!(hex!(HEX, BYTES, STRINGS[0], STRINGS[LEN - 1]), [0xde, 0xad, 0xbe, 0xef]);
+    const __BETTER_HEX_INPUTS: &str = "01";
+    const RESULT: [u8; 5] = hex!(HEX, BYTES, STRINGS[0], STRINGS[LEN - 1], __BETTER_HEX_INPUTS);
+    assert_eq!(RESULT, [0xde, 0xad, 0xbe, 0xef, 0x01]);
 }
