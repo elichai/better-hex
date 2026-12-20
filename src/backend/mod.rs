@@ -46,29 +46,22 @@ pub struct InvalidEncoding;
 /// `#[target_feature]`. Safety: [`platform::detect()`] only returns an x86
 /// variant after confirming the CPU supports the required feature set.
 ///
-/// Each operation lists both AVX-512 tiers so the fallback is explicit.
+/// Group x86 variants that share a kernel with `|`, as in a match arm.
 macro_rules! dispatch {
     (
         scalar: $scalar:expr,
         neon: $neon:expr,
-        ssse3: $ssse3:expr,
-        avx2: $avx2:expr,
-        avx512bw: $avx512bw:expr,
-        avx512vbmi: $avx512vbmi:expr,
+        x86: { $( $($tier:ident)|+ => $kernel:expr, )+ },
         wasm: $wasm:expr $(,)?
     ) => {
         match platform::detect() {
             Platform::Scalar => $scalar,
             #[cfg(all(not(feature = "disable-simd"), target_arch = "aarch64", target_feature = "neon"))]
             Platform::Neon => $neon,
-            #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
-            Platform::Ssse3 => $ssse3,
-            #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
-            Platform::Avx2 => $avx2,
-            #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
-            Platform::Avx512bw => $avx512bw,
-            #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
-            Platform::Avx512vbmi => $avx512vbmi,
+            $(
+                #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
+                $(Platform::$tier)|+ => $kernel,
+            )+
             #[cfg(all(not(feature = "disable-simd"), target_arch = "wasm32", target_feature = "simd128"))]
             Platform::Wasm => $wasm,
         }
@@ -99,10 +92,11 @@ pub fn encode(input: &[u8], output: &mut [MaybeUninit<u8>], upper: bool) -> Resu
     dispatch!(
         scalar: unsafe { scalar::encode(src, dst, byte_len, upper) },
         neon: unsafe { neon::encode(src, dst, byte_len, upper) },
-        ssse3: unsafe { x86::encode_ssse3(src, dst, byte_len, upper) },
-        avx2: unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
-        avx512bw: unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
-        avx512vbmi: unsafe { x86::encode_avx512(src, dst, byte_len, upper) },
+        x86: {
+            Ssse3 => unsafe { x86::encode_ssse3(src, dst, byte_len, upper) },
+            Avx2 | Avx512bw => unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
+            Avx512vbmi => unsafe { x86::encode_avx512(src, dst, byte_len, upper) },
+        },
         wasm: unsafe { wasm::encode(src, dst, byte_len, upper) },
     );
     Ok(())
@@ -141,10 +135,11 @@ pub(crate) unsafe fn decode_no_length_check(
     dispatch!(
         scalar: unsafe { scalar::decode(src, dst, byte_len) },
         neon: unsafe { neon::decode(src, dst, byte_len) },
-        ssse3: unsafe { x86::decode_ssse3(src, dst, byte_len) },
-        avx2: unsafe { x86::decode_avx2(src, dst, byte_len) },
-        avx512bw: unsafe { x86::decode_avx512(src, dst, byte_len) },
-        avx512vbmi: unsafe { x86::decode_avx512(src, dst, byte_len) },
+        x86: {
+            Ssse3 => unsafe { x86::decode_ssse3(src, dst, byte_len) },
+            Avx2 => unsafe { x86::decode_avx2(src, dst, byte_len) },
+            Avx512bw | Avx512vbmi => unsafe { x86::decode_avx512(src, dst, byte_len) },
+        },
         wasm: unsafe { wasm::decode(src, dst, byte_len) },
     )
 }
@@ -170,10 +165,11 @@ pub fn check(input: &[u8]) -> bool {
     dispatch!(
         scalar: scalar::check(input),
         neon: neon::check(input),
-        ssse3: unsafe { x86::check_ssse3(input) },
-        avx2: unsafe { x86::check_avx2(input) },
-        avx512bw: unsafe { x86::check_avx512(input) },
-        avx512vbmi: unsafe { x86::check_avx512(input) },
+        x86: {
+            Ssse3 => unsafe { x86::check_ssse3(input) },
+            Avx2 => unsafe { x86::check_avx2(input) },
+            Avx512bw | Avx512vbmi => unsafe { x86::check_avx512(input) },
+        },
         wasm: wasm::check(input),
     )
 }
