@@ -648,11 +648,7 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayVec<u8, N> {
     }
     #[inline]
     fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
-        let capacity = handle.capacity();
-        // SAFETY: `ArrayVec<u8, N>` owns a backing `[u8; N]`; `as_mut_ptr()`
-        // points to its start and `capacity()` returns `N`. No other pointer
-        // aliases this region for the lifetime of `handle`.
-        unsafe { maybe_uninit::spare_capacity_raw(handle.as_mut_ptr(), capacity) }
+        handle.spare_capacity_mut()
     }
     #[inline]
     unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
@@ -678,12 +674,10 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayString<N> {
     }
     #[inline]
     fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+        // SAFETY: ArrayString has no spare_capacity_mut. The handle starts
+        // empty and the encoder fills the spare bytes with ASCII before set_len.
         let capacity = handle.capacity();
-        // SAFETY: `ArrayString<N>` owns a backing `[u8; N]`; `as_mut_ptr()`
-        // points to its start and `capacity()` returns `N`. The caller
-        // (`to_hex_container`) writes valid hex ASCII before `set_len`,
-        // restoring the UTF-8 invariant.
-        unsafe { maybe_uninit::spare_capacity_raw(handle.as_mut_ptr(), capacity) }
+        unsafe { core::slice::from_raw_parts_mut(handle.as_mut_ptr().cast(), capacity) }
     }
     #[inline]
     unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
@@ -709,10 +703,7 @@ unsafe impl<const N: usize> Container for heapless::Vec<u8, N> {
     }
     #[inline]
     fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
-        let capacity = handle.capacity();
-        // SAFETY: heapless 0.9 — `as_mut_ptr()` points to the backing `[u8; N]`;
-        // `capacity()` returns `N`. No other pointer aliases this region.
-        unsafe { maybe_uninit::spare_capacity_raw(handle.as_mut_ptr(), capacity) }
+        handle.spare_capacity_mut()
     }
 
     unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
@@ -738,14 +729,9 @@ unsafe impl<const N: usize> Container for heapless::String<N> {
     }
     #[inline]
     fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
-        // SAFETY: `as_mut_vec()` is unsafe because it allows writing non-UTF-8
-        // bytes. The caller (`to_hex_container`) writes valid hex ASCII before
-        // `set_len`, restoring the UTF-8 invariant.
-        let vec = unsafe { handle.as_mut_vec() };
-        let capacity = vec.capacity();
-        // SAFETY: `as_mut_ptr()` points to the backing `[u8; N]`;
-        // `capacity()` returns `N`. No other pointer aliases this region.
-        unsafe { maybe_uninit::spare_capacity_raw(vec.as_mut_ptr(), capacity) }
+        // SAFETY: Only spare capacity is exposed. The encoder writes valid
+        // hex ASCII before set_len makes those bytes part of the string.
+        unsafe { handle.as_mut_vec().spare_capacity_mut() }
     }
     #[inline]
     unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
