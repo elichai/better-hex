@@ -184,6 +184,18 @@ to measure a new revision. Only pushes to main update the benchmark dashboard.
 
 ## Testing
 
+### SIMD code generation
+
+Run `python3 scripts/check-codegen.py` from the repository root with the CI
+Rust toolchain and the `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`
+and `wasm32-unknown-unknown` targets installed. The script cross-compiles
+release assembly and checks each kernel for a representative SIMD instruction
+and residual bounds panic paths. It requires no target hardware or emulators.
+
+Compiler updates can change instruction selection. Inspect any failing kernel
+before updating its expected pattern. These checks complement the functional
+tests and Valgrind timing checks.
+
 ### Fuzzing
 
 Three [cargo-fuzz] targets in `fuzz/fuzz_targets/` cover the public API:

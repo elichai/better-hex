@@ -157,6 +157,9 @@ jobs:
           components: clippy
           targets: i686-unknown-linux-gnu, aarch64-unknown-linux-gnu, wasm32-unknown-unknown
 
+      - name: Check SIMD code generation
+        run: python3 scripts/check-codegen.py
+
       - name: Install cargo-hack
         uses: taiki-e/install-action@v2
         with:
