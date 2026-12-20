@@ -3,7 +3,7 @@
 # Marks input data as "uninitialized", then runs encode/decode/check.
 # Any data-dependent branch or memory access triggers a Valgrind error.
 #
-# Covers x86 scalar/SSSE3/AVX2/AVX-512 (Intel runner) and aarch64 NEON
+# Covers scalar, the SIMD tiers exposed by Valgrind on x86, and aarch64 NEON
 # (GitHub-hosted ARM runner). WASM is not tested here.
 name: CT Verification (Valgrind)
 
@@ -47,4 +47,4 @@ jobs:
             valgrind --tool=memcheck --error-exitcode=1 --leak-check=no --errors-for-leak-kinds=none
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: >-
             valgrind --tool=memcheck --error-exitcode=1 --leak-check=no --errors-for-leak-kinds=none
-        run: cargo test --locked --features ct-test --test ct_valgrind --release
+        run: cargo test --locked --features ct-test --test ct_valgrind --release -- --show-output

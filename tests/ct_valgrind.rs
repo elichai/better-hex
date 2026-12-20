@@ -31,19 +31,41 @@ use better_hex::bench_internals::neon;
 #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
 use better_hex::bench_internals::x86;
 
+// Feature detection runs inside Valgrind, which can expose fewer ISA
+// extensions than the host. Show the effective tiers in the CI log.
+#[test]
+fn memcheck_coverage() {
+    let mut probe = [0u8; 1];
+    poison(&probe);
+    unpoison(&mut probe);
+
+    println!("Memcheck enabled for scalar");
+    #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
+    println!(
+        "SSSE3={} AVX2={} AVX-512BW={} AVX-512VBMI={}",
+        std::is_x86_feature_detected!("ssse3"),
+        std::is_x86_feature_detected!("avx2"),
+        std::is_x86_feature_detected!("avx512bw"),
+        std::is_x86_feature_detected!("avx512vbmi"),
+    );
+    #[cfg(all(not(feature = "disable-simd"), target_arch = "aarch64", target_feature = "neon"))]
+    println!("NEON enabled");
+}
+
 fn poison(data: &[u8]) {
     memcheck::mark_memory(
         data.as_ptr().cast::<c_void>(),
         data.len(),
         memcheck::MemState::Undefined,
     )
-    .unwrap_or(())
+    .expect("ct-test requires Valgrind Memcheck (see the runner command in tests/ct_valgrind.rs)")
 }
 
 fn unpoison<T: ?Sized>(val: &mut T) {
     let len = std::mem::size_of_val(val);
     let ptr = val as *mut T as *mut c_void;
-    memcheck::mark_memory(ptr, len, memcheck::MemState::Defined).unwrap_or(())
+    memcheck::mark_memory(ptr, len, memcheck::MemState::Defined)
+        .expect("ct-test requires Valgrind Memcheck (see the runner command in tests/ct_valgrind.rs)")
 }
 
 /// Test that an encode function is CT for sizes 0..=512.
