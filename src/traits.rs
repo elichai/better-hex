@@ -8,8 +8,11 @@
 //! from hex strings — including `Vec<u8>`, `[u8; N]`, `heapless::Vec`, and
 //! `arrayvec::ArrayVec`.
 
-use crate::{HexStr, Prefix, error::Error, maybe_uninit};
+#[cfg(feature = "serde")]
+use crate::HexStr;
+use crate::error::Error;
 use core::fmt;
+#[cfg(any(feature = "alloc", feature = "heapless", feature = "arrayvec"))]
 use core::mem::MaybeUninit;
 
 /// Trait for types that can be hex-encoded.
@@ -492,18 +495,7 @@ impl<const CAP: usize> HexTarget for arrayvec::ArrayString<CAP> {
     }
 }
 
-impl<const N: usize, P: Prefix> HexTarget for HexStr<N, P> {
-    type Error = crate::error::Error;
-
-    fn encode_hex(bytes: impl AsRef<[u8]>) -> Result<Self, Self::Error> {
-        to_hex_container(bytes.as_ref(), false)
-    }
-
-    fn encode_hex_upper(bytes: impl AsRef<[u8]>) -> Result<Self, Self::Error> {
-        to_hex_container(bytes.as_ref(), true)
-    }
-}
-
+#[cfg(any(feature = "alloc", feature = "heapless", feature = "arrayvec"))]
 #[inline]
 fn to_hex_container<C: Container>(input: &[u8], upper: bool) -> Result<C, Error> {
     let hex_len = input.len() * 2;
@@ -546,7 +538,7 @@ fn from_hex_container<C: Container<Contents = [u8]>>(hex: &[u8]) -> Result<C, Er
 /// # Safety
 ///
 /// Implementors must ensure:
-/// - `Handle` returned by `new(n)` has `len() == 0` so the spare capacity
+/// - The container returned by `new(n)` has `len() == 0` so the spare capacity
 ///   returned by `as_mut_slice` does not alias any already-initialized
 ///   bytes. Current callers (`to_hex_container` / `from_hex_container`)
 ///   always construct a fresh handle, so this invariant matches their
@@ -556,17 +548,17 @@ fn from_hex_container<C: Container<Contents = [u8]>>(hex: &[u8]) -> Result<C, Er
 ///   For string types, those bytes must be valid UTF-8.
 /// - `Contents = [u8]` must only be used for containers that accept
 ///   arbitrary initialized bytes. String containers use `Contents = str`.
+#[cfg(any(feature = "alloc", feature = "heapless", feature = "arrayvec"))]
 unsafe trait Container: Sized {
     /// Restricts raw decoding to byte containers at type-checking time.
     type Contents: ?Sized;
-    type Handle;
     /// Allocate or create a container with at least `min_capacity` bytes.
     /// Returns `Err(Error::InvalidLength)` if the capacity is insufficient
     /// (fixed-capacity types).
-    fn new(min_capacity: usize) -> Result<Self::Handle, Error>;
+    fn new(min_capacity: usize) -> Result<Self, Error>;
 
     /// Return the spare (uninitialized) capacity as a mutable slice.
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>];
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>];
 
     /// Mark the first `new_len` bytes as initialized.
     ///
@@ -574,24 +566,23 @@ unsafe trait Container: Sized {
     ///
     /// The first `new_len` bytes of the spare capacity must have been
     /// written. For string types, those bytes must be valid UTF-8.
-    unsafe fn set_len(handle: Self::Handle, new_len: usize) -> Self;
+    unsafe fn set_len(handle: Self, new_len: usize) -> Self;
 }
 
 #[cfg(feature = "alloc")]
 unsafe impl Container for alloc::vec::Vec<u8> {
     type Contents = [u8];
-    type Handle = Self;
 
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
         Ok(Self::with_capacity(min_capacity))
     }
     #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>] {
         handle.spare_capacity_mut()
     }
     #[inline]
-    unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
+    unsafe fn set_len(mut handle: Self, new_len: usize) -> Self {
         // SAFETY: caller guarantees the first `new_len` bytes of `handle` are initialized and valid.
         unsafe { handle.set_len(new_len) };
         handle
@@ -601,13 +592,12 @@ unsafe impl Container for alloc::vec::Vec<u8> {
 #[cfg(feature = "alloc")]
 unsafe impl Container for alloc::string::String {
     type Contents = str;
-    type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
         Ok(Self::with_capacity(min_capacity))
     }
     #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>] {
         // SAFETY: `as_mut_vec()` is unsafe because it allows writing non-UTF-8
         // bytes. Here we only access the spare capacity (beyond the string's
         // current length); the caller (`to_hex_container`) will write valid
@@ -615,7 +605,7 @@ unsafe impl Container for alloc::string::String {
         unsafe { handle.as_mut_vec().spare_capacity_mut() }
     }
     #[inline]
-    unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
+    unsafe fn set_len(mut handle: Self, new_len: usize) -> Self {
         // SAFETY: caller guarantees the first `new_len` bytes of `handle` are initialized and valid UTF-8.
         unsafe { handle.as_mut_vec().set_len(new_len) };
         handle
@@ -625,7 +615,6 @@ unsafe impl Container for alloc::string::String {
 #[cfg(feature = "arrayvec")]
 unsafe impl<const N: usize> Container for arrayvec::ArrayVec<u8, N> {
     type Contents = [u8];
-    type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
         if min_capacity > N {
@@ -637,11 +626,11 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayVec<u8, N> {
         Ok(Self::new())
     }
     #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>] {
         handle.spare_capacity_mut()
     }
     #[inline]
-    unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
+    unsafe fn set_len(mut handle: Self, new_len: usize) -> Self {
         // SAFETY: caller guarantees the first `new_len` bytes of `handle` are initialized and valid.
         unsafe { handle.set_len(new_len) };
         handle
@@ -651,7 +640,6 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayVec<u8, N> {
 #[cfg(feature = "arrayvec")]
 unsafe impl<const N: usize> Container for arrayvec::ArrayString<N> {
     type Contents = str;
-    type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
         if min_capacity > N {
@@ -663,14 +651,14 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayString<N> {
         Ok(Self::new())
     }
     #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>] {
         // SAFETY: ArrayString has no spare_capacity_mut. The handle starts
         // empty and the encoder fills the spare bytes with ASCII before set_len.
         let capacity = handle.capacity();
         unsafe { core::slice::from_raw_parts_mut(handle.as_mut_ptr().cast(), capacity) }
     }
     #[inline]
-    unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
+    unsafe fn set_len(mut handle: Self, new_len: usize) -> Self {
         // SAFETY: caller guarantees the first `new_len` bytes of `handle` are initialized and valid.
         unsafe { handle.set_len(new_len) };
         handle
@@ -680,7 +668,6 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayString<N> {
 #[cfg(feature = "heapless")]
 unsafe impl<const N: usize> Container for heapless::Vec<u8, N> {
     type Contents = [u8];
-    type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
         if min_capacity > N {
@@ -692,11 +679,11 @@ unsafe impl<const N: usize> Container for heapless::Vec<u8, N> {
         Ok(Self::new())
     }
     #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>] {
         handle.spare_capacity_mut()
     }
 
-    unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
+    unsafe fn set_len(mut handle: Self, new_len: usize) -> Self {
         // SAFETY: caller guarantees the first `new_len` bytes of `handle` are initialized.
         unsafe { handle.set_len(new_len) };
         handle
@@ -706,7 +693,6 @@ unsafe impl<const N: usize> Container for heapless::Vec<u8, N> {
 #[cfg(feature = "heapless")]
 unsafe impl<const N: usize> Container for heapless::String<N> {
     type Contents = str;
-    type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
         if min_capacity > N {
@@ -718,53 +704,15 @@ unsafe impl<const N: usize> Container for heapless::String<N> {
         Ok(Self::new())
     }
     #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
+    fn as_mut_slice(handle: &mut Self) -> &mut [MaybeUninit<u8>] {
         // SAFETY: Only spare capacity is exposed. The encoder writes valid
         // hex ASCII before set_len makes those bytes part of the string.
         unsafe { handle.as_mut_vec().spare_capacity_mut() }
     }
     #[inline]
-    unsafe fn set_len(mut handle: Self::Handle, new_len: usize) -> Self {
+    unsafe fn set_len(mut handle: Self, new_len: usize) -> Self {
         // SAFETY: caller guarantees first new_len bytes are valid UTF-8.
         unsafe { handle.as_mut_vec().set_len(new_len) };
         handle
-    }
-}
-
-unsafe impl<const N: usize, P: Prefix> Container for HexStr<N, P> {
-    type Contents = str;
-    type Handle = MaybeUninit<crate::hex_str::RawHexStr<N, P>>;
-    #[inline]
-    fn new(min_capacity: usize) -> Result<Self::Handle, Error> {
-        if min_capacity != N * 2 {
-            return Err(Error::InvalidLength {
-                expected: N * 2,
-                got: min_capacity,
-            });
-        }
-        let mut out = MaybeUninit::<crate::hex_str::RawHexStr<N, P>>::uninit();
-        let bytes = maybe_uninit::as_bytes_mut(&mut out);
-        let prefix = P::VALUE;
-        let prefix_bytes = prefix.bytes();
-        bytes[..prefix_bytes.len()].copy_from_slice(prefix_bytes);
-        Ok(out)
-    }
-    #[inline]
-    fn as_mut_slice(handle: &mut Self::Handle) -> &mut [MaybeUninit<u8>] {
-        let bytes = maybe_uninit::as_bytes_mut(handle);
-        &mut bytes[P::LEN..]
-    }
-    #[inline]
-    unsafe fn set_len(handle: Self::Handle, new_len: usize) -> Self {
-        debug_assert_eq!(
-            new_len,
-            N * 2,
-            "set_len receives hex content length, not total length with prefix"
-        );
-        // SAFETY: prefix was initialized in new(), hex content (new_len bytes)
-        // was initialized by the caller — the full RawHexStr is now init.
-        Self {
-            inner: unsafe { handle.assume_init() },
-        }
     }
 }
