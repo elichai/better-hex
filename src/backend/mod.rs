@@ -46,50 +46,8 @@ pub struct InvalidEncoding;
 /// `#[target_feature]`. Safety: [`platform::detect()`] only returns an x86
 /// variant after confirming the CPU supports the required feature set.
 ///
-/// Three forms:
-/// - `avx512bw:` only — both AVX-512 tiers use it (VBMI inherits BW).
-/// - `avx512vbmi:` only — VBMI tier uses it, BW tier falls back to `avx2:`.
-/// - Both `avx512bw:` and `avx512vbmi:` — each tier gets its own expression.
+/// Each operation lists both AVX-512 tiers so the fallback is explicit.
 macro_rules! dispatch {
-    // avx512bw only: VBMI inherits the same expression.
-    (
-        scalar: $scalar:expr,
-        neon: $neon:expr,
-        ssse3: $ssse3:expr,
-        avx2: $avx2:expr,
-        avx512bw: $avx512bw:expr,
-        wasm: $wasm:expr $(,)?
-    ) => {
-        dispatch!(
-            scalar: $scalar,
-            neon: $neon,
-            ssse3: $ssse3,
-            avx2: $avx2,
-            avx512bw: $avx512bw,
-            avx512vbmi: $avx512bw,
-            wasm: $wasm,
-        )
-    };
-    // avx512vbmi only: BW tier falls back to $avx2.
-    (
-        scalar: $scalar:expr,
-        neon: $neon:expr,
-        ssse3: $ssse3:expr,
-        avx2: $avx2:expr,
-        avx512vbmi: $avx512vbmi:expr,
-        wasm: $wasm:expr $(,)?
-    ) => {
-        dispatch!(
-            scalar: $scalar,
-            neon: $neon,
-            ssse3: $ssse3,
-            avx2: $avx2,
-            avx512bw: $avx2,
-            avx512vbmi: $avx512vbmi,
-            wasm: $wasm,
-        )
-    };
-    // Both tiers provided explicitly.
     (
         scalar: $scalar:expr,
         neon: $neon:expr,
@@ -143,6 +101,7 @@ pub fn encode(input: &[u8], output: &mut [MaybeUninit<u8>], upper: bool) -> Resu
         neon: unsafe { neon::encode(src, dst, byte_len, upper) },
         ssse3: unsafe { x86::encode_ssse3(src, dst, byte_len, upper) },
         avx2: unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
+        avx512bw: unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
         avx512vbmi: unsafe { x86::encode_avx512(src, dst, byte_len, upper) },
         wasm: unsafe { wasm::encode(src, dst, byte_len, upper) },
     );
@@ -185,6 +144,7 @@ pub(crate) unsafe fn decode_no_length_check(
         ssse3: unsafe { x86::decode_ssse3(src, dst, byte_len) },
         avx2: unsafe { x86::decode_avx2(src, dst, byte_len) },
         avx512bw: unsafe { x86::decode_avx512(src, dst, byte_len) },
+        avx512vbmi: unsafe { x86::decode_avx512(src, dst, byte_len) },
         wasm: unsafe { wasm::decode(src, dst, byte_len) },
     )
 }
@@ -213,6 +173,7 @@ pub fn check(input: &[u8]) -> bool {
         ssse3: unsafe { x86::check_ssse3(input) },
         avx2: unsafe { x86::check_avx2(input) },
         avx512bw: unsafe { x86::check_avx512(input) },
+        avx512vbmi: unsafe { x86::check_avx512(input) },
         wasm: wasm::check(input),
     )
 }
