@@ -512,19 +512,13 @@ fn to_hex_container<C: Container>(input: &[u8], upper: bool) -> Result<C, Error>
     // SAFETY: the first `hex_len` bytes of the spare capacity have been
     // initialized by `backend::encode` with valid hex ASCII characters.
     // Hex ASCII is a subset of UTF-8, satisfying `set_len`'s requirement
-    // for `REQUIRES_UTF8` containers.
+    // for string containers.
     Ok(unsafe { C::set_len(out, hex_len) })
 }
 
 #[cfg(any(feature = "alloc", feature = "heapless", feature = "arrayvec"))]
 #[inline]
-fn from_hex_container<C: Container>(hex: &[u8]) -> Result<C, Error> {
-    const {
-        assert!(
-            !C::REQUIRES_UTF8,
-            "from_hex_container writes raw decoded bytes, not valid UTF-8; use only with byte containers"
-        )
-    }
+fn from_hex_container<C: Container<Contents = [u8]>>(hex: &[u8]) -> Result<C, Error> {
     if !hex.len().is_multiple_of(2) {
         return Err(Error::InvalidLength {
             expected: hex.len() - 1,
@@ -538,10 +532,8 @@ fn from_hex_container<C: Container>(hex: &[u8]) -> Result<C, Error> {
     unsafe { crate::backend::decode_no_length_check(hex, &mut C::as_mut_slice(&mut out)[..out_len]) }
         .map_err(|crate::backend::InvalidEncoding| Error::InvalidEncoding)?;
     // SAFETY: the first `out_len` bytes of the spare capacity have been
-    // initialized by `backend::decode_no_length_check`. The const assertion
-    // above guarantees `C::REQUIRES_UTF8` is false (i.e. only byte containers
-    // like `Vec<u8>`, `heapless::Vec`, `arrayvec::ArrayVec`), so raw bytes are
-    // acceptable.
+    // initialized by `backend::decode_no_length_check`. The Contents bound
+    // guarantees that the container accepts arbitrary bytes.
     Ok(unsafe { C::set_len(out, out_len) })
 }
 
@@ -562,15 +554,11 @@ fn from_hex_container<C: Container>(hex: &[u8]) -> Result<C, Error> {
 /// - `as_mut_slice()` returns a slice covering the full spare capacity.
 /// - After `set_len(n)`, the first `n` bytes are treated as initialized.
 ///   For string types, those bytes must be valid UTF-8.
-/// - `REQUIRES_UTF8` is `true` for types where `set_len` requires the
-///   written bytes to be valid UTF-8 (e.g. `String`, `ArrayString`),
-///   and `false` for types that accept arbitrary bytes (e.g. `Vec<u8>`).
-///   This is used by `from_hex_container` to reject string-typed containers
-///   at compile time, since decoded hex output is raw bytes, not UTF-8.
+/// - `Contents = [u8]` must only be used for containers that accept
+///   arbitrary initialized bytes. String containers use `Contents = str`.
 unsafe trait Container: Sized {
-    /// `true` if `set_len` requires the written bytes to be valid UTF-8.
-    #[allow(dead_code)] // Read by `from_hex_container`, which is feature-gated.
-    const REQUIRES_UTF8: bool;
+    /// Restricts raw decoding to byte containers at type-checking time.
+    type Contents: ?Sized;
     type Handle;
     /// Allocate or create a container with at least `min_capacity` bytes.
     /// Returns `Err(Error::InvalidLength)` if the capacity is insufficient
@@ -591,7 +579,7 @@ unsafe trait Container: Sized {
 
 #[cfg(feature = "alloc")]
 unsafe impl Container for alloc::vec::Vec<u8> {
-    const REQUIRES_UTF8: bool = false;
+    type Contents = [u8];
     type Handle = Self;
 
     #[inline]
@@ -612,7 +600,7 @@ unsafe impl Container for alloc::vec::Vec<u8> {
 
 #[cfg(feature = "alloc")]
 unsafe impl Container for alloc::string::String {
-    const REQUIRES_UTF8: bool = true;
+    type Contents = str;
     type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
@@ -636,7 +624,7 @@ unsafe impl Container for alloc::string::String {
 
 #[cfg(feature = "arrayvec")]
 unsafe impl<const N: usize> Container for arrayvec::ArrayVec<u8, N> {
-    const REQUIRES_UTF8: bool = false;
+    type Contents = [u8];
     type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
@@ -662,7 +650,7 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayVec<u8, N> {
 
 #[cfg(feature = "arrayvec")]
 unsafe impl<const N: usize> Container for arrayvec::ArrayString<N> {
-    const REQUIRES_UTF8: bool = true;
+    type Contents = str;
     type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
@@ -691,7 +679,7 @@ unsafe impl<const N: usize> Container for arrayvec::ArrayString<N> {
 
 #[cfg(feature = "heapless")]
 unsafe impl<const N: usize> Container for heapless::Vec<u8, N> {
-    const REQUIRES_UTF8: bool = false;
+    type Contents = [u8];
     type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
@@ -717,7 +705,7 @@ unsafe impl<const N: usize> Container for heapless::Vec<u8, N> {
 
 #[cfg(feature = "heapless")]
 unsafe impl<const N: usize> Container for heapless::String<N> {
-    const REQUIRES_UTF8: bool = true;
+    type Contents = str;
     type Handle = Self;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self, Error> {
@@ -744,7 +732,7 @@ unsafe impl<const N: usize> Container for heapless::String<N> {
 }
 
 unsafe impl<const N: usize, P: Prefix> Container for HexStr<N, P> {
-    const REQUIRES_UTF8: bool = true;
+    type Contents = str;
     type Handle = MaybeUninit<crate::hex_str::RawHexStr<N, P>>;
     #[inline]
     fn new(min_capacity: usize) -> Result<Self::Handle, Error> {
