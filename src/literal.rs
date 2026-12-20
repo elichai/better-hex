@@ -157,14 +157,17 @@ macro_rules! hex {
     ($($s:literal)*) => { $crate::hex!(@decode $($s),*) };
     ($($s:expr),+ $(,)?) => { $crate::hex!(@decode $($s),*) };
     (@decode $($s:expr),*) => {{
-        const STRINGS: &[&::core::primitive::str] = &[$($s),*];
-        const LEN: ::core::primitive::usize = $crate::literal::stripped_len(STRINGS);
-        const HEX: [::core::primitive::u8; LEN] = $crate::literal::strip(STRINGS);
-        const BYTES: [::core::primitive::u8; LEN / 2] = match $crate::const_decode_to_array(&HEX) {
-            ::core::result::Result::Ok(bytes) => bytes,
-            ::core::result::Result::Err(_) => ::core::panic!("hex!: invalid hex character"),
-        };
-        BYTES
+        // Item names in a macro expansion can shadow constants in the caller's expressions.
+        const __BETTER_HEX_INPUTS: &[&::core::primitive::str] = &[$($s),*];
+        {
+            const LEN: ::core::primitive::usize = $crate::literal::stripped_len(__BETTER_HEX_INPUTS);
+            const HEX: [::core::primitive::u8; LEN] = $crate::literal::strip(__BETTER_HEX_INPUTS);
+            const BYTES: [::core::primitive::u8; LEN / 2] = match $crate::const_decode_to_array(&HEX) {
+                ::core::result::Result::Ok(bytes) => bytes,
+                ::core::result::Result::Err(_) => ::core::panic!("hex!: invalid hex character"),
+            };
+            BYTES
+        }
     }};
 }
 

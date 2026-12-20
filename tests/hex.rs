@@ -74,3 +74,12 @@ fn expansion_is_hygienic() {
     assert_eq!(bytes, [0xde, 0xad, 0xbe, 0xef]);
     assert_eq!(strings, "unrelated");
 }
+
+#[test]
+fn caller_constants_are_visible_in_macro_arguments() {
+    const HEX: &str = "de";
+    const BYTES: &str = "ad";
+    const STRINGS: [&str; 2] = ["be", "ef"];
+    const LEN: usize = STRINGS.len();
+    assert_eq!(hex!(HEX, BYTES, STRINGS[0], STRINGS[LEN - 1]), [0xde, 0xad, 0xbe, 0xef]);
+}
