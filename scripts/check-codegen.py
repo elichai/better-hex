@@ -1,51 +1,125 @@
-"""Check optimized SIMD kernels with the CI toolchain. Run from the repository root."""
+"""Compare release SIMD assembly with the reviewed snapshots in tests/codegen."""
 
+import argparse
+import ast
+import difflib
 import re
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-
-def build(target, out, *flags):
-    # Use a new output path each time so an old artifact cannot satisfy a check.
-    subprocess.run([
-        "cargo", "rustc", "--locked", "--release", "--lib", "--target", target,
-        "--features", "_bench_internals", "--", "-Ccodegen-units=1",
-        "-Csymbol-mangling-version=v0", f"--emit=asm={out}", *flags,
-    ], check=True)
-    return out.read_text()
+ROOT = Path("tests/codegen")
+TARGETS = [
+    ("x86_64-unknown-linux-gnu", "x86", ("_ssse3", "_avx2", "_avx512"), ["-Cllvm-args=-x86-asm-syntax=intel"]),
+    ("aarch64-unknown-linux-gnu", "neon", ("",), []),
+    ("wasm32-unknown-unknown", "wasm", ("",), ["-Ctarget-feature=+simd128"]),
+]
 
 
-def check(asm, module, name, instruction):
-    # Match one Rust v0 symbol, ignoring the crate hash and register allocation.
+def build(target, flags):
+    # Request a fresh output file so a stale build cannot satisfy a check.
+    with TemporaryDirectory() as tmp:
+        out = Path(tmp) / "lib.s"
+        subprocess.run([
+            "cargo", "rustc", "--locked", "--release", "--lib", "--target", target,
+            "--features", "_bench_internals", "--", "-Ccodegen-units=1",
+            "-Csymbol-mangling-version=v0", f"--emit=asm={out}", *flags,
+        ], check=True)
+        return out.read_text()
+
+
+def constant(asm, label):
+    # Render lookup tables and shuffle masks in memory order, 16 bytes per row.
+    # Both native targets are little-endian. Fail on unfamiliar data directives.
+    data = bytearray()
+    _, found, tail = asm.partition(f"\n{label}:\n")
+    if not found:
+        raise ValueError(f"Missing constant {label}")
+    for line in tail.splitlines():
+        if not line.startswith("\t.") or line.startswith(("\t.section", "\t.p2align", "\t.size")):
+            break
+        kind, value = line.split(maxsplit=1)
+        if kind == ".ascii":
+            data += ast.literal_eval("b" + value)
+        elif kind == ".zero":
+            count, _, fill = value.partition(",")
+            data += bytes([int(fill or 0)]) * int(count)
+        else:
+            size = {".byte": 1, ".short": 2, ".long": 4, ".quad": 8}[kind]
+            data += int(value).to_bytes(size, "little")
+    if not data:
+        raise ValueError(f"Empty constant {label}")
+    return "".join("    .byte " + ", ".join(map(str, data[i:i + 16])) + "\n" for i in range(0, len(data), 16))
+
+
+def snapshot(asm, module, name):
+    # Rust v0 symbol suffix. Wasm has no .size on functions.
     suffix = f"7backend{len(module)}{module}{len(name)}{name}"
-    match = re.search(rf"^_R\w*{suffix}:\n(.*?)^\s*\.size\s", asm, re.M | re.S)
-    if not match:
-        raise SystemExit(f"Missing assembly for {module}::{name}")
-    body = match[1]
-    if not re.search(rf"^\s*{instruction}", body, re.M):
-        raise SystemExit(f"{module}::{name} missing expected SIMD pattern {instruction}")
+    symbols = re.findall(rf"^(_R\w*{suffix}):$", asm, re.M)
+    if len(symbols) != 1:
+        raise ValueError(f"Expected one symbol for {module}::{name}, found {len(symbols)}")
+    symbol = symbols[0]
+    end = "\tend_function" if module == "wasm" else ".Lfunc_end"
+    lines = []
+    for line in asm.split(f"\n{symbol}:\n", 1)[1].splitlines():
+        if line.startswith(end):
+            if module == "wasm":
+                lines.append("    end_function")
+            break
+        if line.startswith(("\t.section", "_R")):
+            raise ValueError(f"Missing function boundary for {name}")
+        if line.startswith("\t.cfi_"):
+            continue
+        if line.startswith("\t"):
+            op, _, operands = line.strip().partition("\t")
+            line = f"    {op.strip():<15} {operands}".rstrip()
+        lines.append(line)
+    else:
+        raise ValueError(f"Missing function boundary for {name}")
+
+    body = "\n".join(lines).replace(symbol, name) + "\n"
     if re.search(r"panic_bounds_check|slice_(start|end)_index_len_fail|slice_index_fail", body):
         raise SystemExit(f"{module}::{name} retained a bounds panic path")
-    print(f"ok {module}::{name}")
+    # Remove LLVM's file-wide function numbers and anonymous data hashes.
+    body = re.sub(r"\.LBB\d+_", ".LBB", body)
+    labels = re.findall(r"\.LCPI\d+_\d+|\.Lanon\.[0-9a-f]+\.\d+", body)
+    tables = []
+    for i, label in enumerate(dict.fromkeys(labels)):
+        body = re.sub(re.escape(label) + r"\b", f".LC{i}", body)
+        tables.append(f"\n.LC{i}:\n" + constant(asm, label))
+    syntax = ".intel_syntax noprefix\n" if module == "x86" else ""
+    return f"{syntax}{name}:\n{body}" + "".join(tables)
 
 
-with TemporaryDirectory() as tmp:
-    root = Path(tmp)
-    x86 = build("x86_64-unknown-linux-gnu", root / "x86.s")
-    for op in ("encode", "decode", "check"):
-        check(x86, "x86", f"{op}_ssse3", r"pshufb\s+.*%xmm")
-        check(x86, "x86", f"{op}_avx2", r"vpshufb\s+.*%ymm")
-        # Only encoding uses VBMI. BW suffices for decoding and checking.
-        pattern = r"vperm[it]2b\s+.*%zmm" if op == "encode" else r"vpshufb\s+.*%zmm"
-        check(x86, "x86", f"{op}_avx512", pattern)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bless", action="store_true", help="rewrite snapshots for review with git diff")
+    args = parser.parse_args()
+    changed = False
+    for target, module, suffixes, flags in TARGETS:
+        asm = build(target, flags)
+        directory = ROOT / target.split("-")[0]
+        for op in ("encode", "decode", "check"):
+            for suffix in suffixes:
+                name = op + suffix
+                path = directory / f"{name}.s"
+                actual = snapshot(asm, module, name)
+                expected = path.read_text() if path.exists() else ""
+                if actual == expected:
+                    print(f"ok {path}")
+                elif args.bless:
+                    directory.mkdir(parents=True, exist_ok=True)
+                    path.write_text(actual)
+                    print(f"updated {path}")
+                else:
+                    changed = True
+                    sys.stdout.writelines(difflib.unified_diff(
+                        expected.splitlines(True), actual.splitlines(True), f"a/{path}", f"b/{path}",
+                    ))
+    if changed:
+        raise SystemExit("Review the assembly diff. To update: python3 scripts/check-codegen.py --bless")
 
-    neon = build("aarch64-unknown-linux-gnu", root / "neon.s")
-    check(neon, "neon", "encode", r"tbl\s")
-    check(neon, "neon", "decode", r"umaxv\s")
-    check(neon, "neon", "check", r"uminv\s")
 
-    wasm = build("wasm32-unknown-unknown", root / "wasm.s", "-Ctarget-feature=+simd128")
-    check(wasm, "wasm", "encode", r"i8x16\.swizzle\b")
-    check(wasm, "wasm", "decode", r"i8x16\.bitmask\b")
-    check(wasm, "wasm", "check", r"i8x16\.all_true\b")
+if __name__ == "__main__":
+    main()

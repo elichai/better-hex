@@ -186,15 +186,10 @@ to measure a new revision. Only pushes to main update the benchmark dashboard.
 
 ### SIMD code generation
 
-Run `python3 scripts/check-codegen.py` from the repository root with the CI
-Rust toolchain and the `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`
-and `wasm32-unknown-unknown` targets installed. The script cross-compiles
-release assembly and checks each kernel for a representative SIMD instruction
-and residual bounds panic paths. It requires no target hardware or emulators.
-
-Compiler updates can change instruction selection. Inspect any failing kernel
-before updating its expected pattern. These checks complement the functional
-tests and Valgrind timing checks.
+[Browse the assembly for all 15 SIMD kernels](tests/codegen/README.md).
+CI compares the optimized instructions and lookup tables against these
+snapshots. Run `RUSTUP_TOOLCHAIN=1.100.1 python3 scripts/check-codegen.py`
+to see the same diff locally.
 
 ### Fuzzing
 
