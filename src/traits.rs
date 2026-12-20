@@ -20,7 +20,7 @@ use core::mem::MaybeUninit;
 /// (with `arrayvec`) `arrayvec::ArrayVec<u8, N>`.
 /// The `[u8]` impl covers `&[u8]` callers via auto-deref on method calls.
 /// Downstream byte containers can implement `ToHex` themselves to plug into
-/// [`write_hex`], [`encode_hex`], and the serde [`serialize`] path uniformly.
+/// [`write_hex`], [`encode_hex`], and the serde `serialize` path uniformly.
 ///
 /// # Examples
 ///
@@ -31,13 +31,12 @@ use core::mem::MaybeUninit;
 /// [0xde, 0xad_u8].write_hex(&mut buf, false).unwrap();
 /// assert_eq!(buf, "dead");
 ///
-/// let s: String = [0xde, 0xad_u8].encode_hex().unwrap();
+/// let s: better_hex::HexStr<2> = [0xde, 0xad_u8].encode_hex().unwrap();
 /// assert_eq!(s, "dead");
 /// ```
 ///
 /// [`write_hex`]: ToHex::write_hex
 /// [`encode_hex`]: ToHex::encode_hex
-/// [`serialize`]: ToHex::serialize
 pub trait ToHex {
     /// Write hex encoding into any [`fmt::Write`] sink.
     fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result;
@@ -113,7 +112,7 @@ impl<T: ToHex + ?Sized> fmt::Display for HexAdapter<'_, T> {
 /// - `Vec<u8>` — with the `alloc` feature.
 /// - `Box<[u8]>` — with the `alloc` feature.
 /// - `Cow<'_, [u8]>` — with the `alloc` feature. Always returns
-///   [`Cow::Owned`](alloc::borrow::Cow::Owned) wrapping a freshly-decoded
+///   `Cow::Owned` wrapping a freshly-decoded
 ///   `Vec<u8>`; the borrowed variant is never produced because decoding
 ///   inherently allocates fresh output bytes (the hex input is twice as
 ///   long as the decoded output and is consumed as a byte stream, so there
@@ -128,8 +127,10 @@ impl<T: ToHex + ?Sized> fmt::Display for HexAdapter<'_, T> {
 /// ```rust
 /// use better_hex::FromHex;
 ///
+/// # #[cfg(feature = "alloc")] {
 /// let bytes = Vec::<u8>::from_hex("deadbeef").unwrap();
 /// assert_eq!(bytes, [0xde, 0xad, 0xbe, 0xef]);
+/// # }
 ///
 /// let arr = <[u8; 4]>::from_hex("DEADBEEF").unwrap();
 /// assert_eq!(arr, [0xde, 0xad, 0xbe, 0xef]);
@@ -160,16 +161,17 @@ pub trait FromHex: Sized {
 /// # Examples
 ///
 /// ```rust
+/// use better_hex::{HexStr, HexTarget};
+///
 /// // Typical call site — type is inferred from the binding.
-/// let s: String = better_hex::encode(&[0xde, 0xad]).unwrap();
+/// let s: HexStr<2> = better_hex::encode(&[0xde, 0xad]).unwrap();
 /// assert_eq!(s, "dead");
 ///
-/// let s: String = better_hex::encode_upper(&[0xde, 0xad]).unwrap();
+/// let s: HexStr<2> = better_hex::encode_upper(&[0xde, 0xad]).unwrap();
 /// assert_eq!(s, "DEAD");
 ///
 /// // Calling the trait method directly also works.
-/// use better_hex::HexTarget;
-/// let s = String::encode_hex(&[0xde, 0xad]).unwrap();
+/// let s = HexStr::<2>::encode_hex(&[0xde, 0xad]).unwrap();
 /// assert_eq!(s, "dead");
 /// ```
 pub trait HexTarget: Sized {
@@ -273,7 +275,7 @@ impl ToHex for [u8] {
 
 /// Reference forwarding so `&[u8]`, `&[u8; N]`, `&Vec<u8>` etc. all
 /// implement [`ToHex`] — and a `&[u8; N]` field still hits the fixed-size
-/// [`serialize`](ToHex::serialize) fast path through the inner `[u8; N]`
+/// `serialize` fast path through the inner `[u8; N]`
 /// impl.
 impl<U: ToHex + ?Sized> ToHex for &U {
     #[inline]

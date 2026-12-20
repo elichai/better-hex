@@ -233,7 +233,13 @@ jobs:
       - name: cargo doc
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --locked --no-deps --features std,alloc,serde,heapless,arrayvec
+        run: |
+          cargo doc --locked --no-deps
+          cargo doc --locked --no-deps --no-default-features
+          cargo doc --locked --no-deps --features std,alloc,serde,heapless,arrayvec
+
+      - name: Test examples without alloc
+        run: cargo test --locked --no-default-features --doc
 
   coverage:
     name: Coverage
