@@ -220,8 +220,7 @@ pub fn check(mut input: &[u8]) -> bool {
             let is_hex = v128_or(is_digit, is_letter);
             acc_valid = v128_and(acc_valid, is_hex);
 
-            // SAFETY: `input.len() >= 16` checked above.
-            input = unsafe { input.get_unchecked(16..) };
+            input = &input[16..];
         }
 
         err = u8::from(!u8x16_all_true(acc_valid));

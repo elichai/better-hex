@@ -349,16 +349,14 @@ fn check_inner_neon(mut input: &[u8]) -> u8 {
         let valid0 = check_chunk(v0, c_0, c_9, c_20, c_a, c_5);
         let valid1 = check_chunk(v1, c_0, c_9, c_20, c_a, c_5);
         acc_valid = vandq_u8(acc_valid, vandq_u8(valid0, valid1));
-        // SAFETY: `input.len() >= 32` checked above.
-        input = unsafe { input.get_unchecked(32..) };
+        input = &input[32..];
     }
 
     if input.len() >= 16 {
         // SAFETY: `input.len() >= 16` so the pointer is valid for 16 reads.
         let v = unsafe { vld1q_u8(input.as_ptr()) };
         acc_valid = vandq_u8(acc_valid, check_chunk(v, c_0, c_9, c_20, c_a, c_5));
-        // SAFETY: `input.len() >= 16` checked above.
-        input = unsafe { input.get_unchecked(16..) };
+        input = &input[16..];
     }
 
     // `vminvq_u8(acc_valid) == 0xFF` iff every lane stayed valid across

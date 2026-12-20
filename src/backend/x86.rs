@@ -609,8 +609,7 @@ unsafe fn check_ssse3_impl(mut input: &[u8]) -> u32 {
 
             err_accum |= _mm_movemask_epi8(check) as u32;
 
-            // SAFETY: `input.len() >= 16` checked above.
-            input = input.get_unchecked(16..);
+            input = &input[16..];
         }
 
         err_accum | u32::from(scalar::check_inner(input))
@@ -676,8 +675,7 @@ unsafe fn check_avx2_impl(mut input: &[u8]) -> u32 {
 
             err_accum |= _mm256_movemask_epi8(check) as u32;
 
-            // SAFETY: `input.len() >= 32` checked above.
-            input = input.get_unchecked(32..);
+            input = &input[32..];
         }
 
         err_accum | check_ssse3_impl(input)
@@ -975,8 +973,7 @@ unsafe fn check_avx512_impl(mut input: &[u8]) -> u64 {
 
             err_accum |= _mm512_movepi8_mask(check);
 
-            // SAFETY: `input.len() >= 64` checked above.
-            input = input.get_unchecked(64..);
+            input = &input[64..];
         }
 
         err_accum | u64::from(check_avx2_impl(input))
