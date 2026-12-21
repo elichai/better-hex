@@ -41,19 +41,16 @@
 //!
 //! # Performance: `const fn` vs runtime APIs
 //!
-//! The encoding, decoding, and checking `const fn` APIs run the scalar
-//! branchless backend only —
-//! CPU SIMD intrinsics (SSSE3/AVX2/AVX-512/NEON/SIMD128) are not callable
-//! from `const` contexts in stable Rust. The scalar backend is still
-//! constant-time (no table lookups, no data-dependent branches), but it
-//! processes one byte per iteration where SIMD processes 16–64.
+//! The `const fn` codec APIs always use scalar arithmetic. Depending on the
+//! input size and CPU, they can be much slower at runtime than the SIMD
+//! implementations.
 //!
-//! Use `const fn` for small, fixed inputs evaluated at compile time
-//! (literals, static lookup tables, test vectors). For runtime encoding
-//! and decoding of user data, prefer the non-`const` API — [`encode`],
-//! [`decode`], [`check`], [`HexStr::encode_lower`], [`HexStr::from_hex`],
-//! [`HexStr::decode`] — which dispatches to SIMD and is 10–50× faster on
-//! typical inputs.
+//! Use `const fn` for compile-time values such as literals and test vectors.
+//! For runtime data, prefer [`encode`], [`decode`], [`check`] and the corresponding
+//! methods on [`HexStr`]. These APIs select SIMD when supported.
+//!
+//! See the [benchmarks](https://github.com/elichai/better-hex#benchmarks)
+//! for throughput by architecture and input size.
 //!
 //! # Cargo features
 //!

@@ -135,9 +135,8 @@ impl<const N: usize, P: Prefix> HexStr<N, P> {
     ///
     /// `const fn` runs the scalar backend only — SIMD intrinsics aren't
     /// callable from `const` context. For runtime encoding prefer
-    /// [`HexStr::encode_lower`], which dispatches to SIMD and is 10–50×
-    /// faster on typical inputs. See the [crate-level performance note]
-    /// for detail.
+    /// [`HexStr::encode_lower`], which dispatches to SIMD when available.
+    /// See the [crate-level performance note] for details.
     ///
     /// [crate-level performance note]: crate#performance-const-fn-vs-runtime-apis
     pub const fn const_encode_lower(input: &[u8; N]) -> Self {
@@ -503,9 +502,8 @@ pub const fn const_decode_to_array<const N: usize>(input: &[u8]) -> Result<[u8; 
 ///
 /// # Performance
 ///
-/// Scalar-only. At runtime, [`check`](crate::check) dispatches to SIMD and
-/// is 10–50× faster on typical inputs. See the [crate-level performance
-/// note].
+/// Scalar-only. At runtime, [`check`](crate::check) dispatches to SIMD
+/// when available. See the [crate-level performance note].
 ///
 /// [crate-level performance note]: crate#performance-const-fn-vs-runtime-apis
 pub const fn const_check(input: &[u8]) -> bool {
