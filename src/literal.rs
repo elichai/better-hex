@@ -21,11 +21,14 @@ const fn content(input: &str) -> &[u8] {
     }
 }
 
-/// Compute the normalized input length. **Not constant-time.**
-pub const fn stripped_len(strings: &[&str]) -> usize {
+/// Compute the normalized input length without validating the digits.
+#[cfg(test)]
+const fn stripped_len(strings: &[&str]) -> usize {
     count_digits(strings, false)
 }
 
+/// Compute the decoded length. **Not constant-time.**
+///
 /// Validate the input as part of the array length, which Rust evaluates
 /// even when the enclosing generic function is never instantiated.
 /// An inline const block alone can be left unevaluated in that case.
@@ -54,8 +57,9 @@ const fn count_digits(mut strings: &[&str], validate: bool) -> usize {
     len
 }
 
-/// Remove prefixes and separators. **Not constant-time.**
-pub const fn strip<const N: usize>(strings: &[&str]) -> [u8; N] {
+/// Remove prefixes and separators.
+#[cfg(test)]
+const fn strip<const N: usize>(strings: &[&str]) -> [u8; N] {
     let mut output = [0; N];
     strip_into(strings, &mut output);
     output
@@ -78,6 +82,7 @@ const fn strip_into(mut strings: &[&str], output: &mut [u8]) {
 }
 
 /// Decode the normalized digits without introducing names at the call site.
+/// **Not constant-time.**
 pub const fn decode<const N: usize>(strings: &[&str]) -> [u8; N] {
     // Two digits per byte, without requiring generic const expressions.
     let mut digits = [[0; 2]; N];
