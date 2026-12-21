@@ -21,8 +21,22 @@ const fn content(input: &str) -> &[u8] {
     }
 }
 
-/// Compute the normalized input length. **Not constant-time.**
-pub const fn stripped_len(mut strings: &[&str]) -> usize {
+/// Compute the normalized input length without validating the digits.
+#[cfg(test)]
+const fn stripped_len(strings: &[&str]) -> usize {
+    count_digits(strings, false)
+}
+
+/// Compute the decoded length. **Not constant-time.**
+///
+/// Validate the input as part of the array length, which Rust evaluates
+/// even when the enclosing generic function is never instantiated.
+/// An inline const block alone can be left unevaluated in that case.
+pub const fn decoded_len(strings: &[&str]) -> usize {
+    count_digits(strings, true) / 2
+}
+
+const fn count_digits(mut strings: &[&str], validate: bool) -> usize {
     let mut len = 0usize;
     while let Some((string, rest)) = strings.split_first() {
         strings = rest;
@@ -30,7 +44,10 @@ pub const fn stripped_len(mut strings: &[&str]) -> usize {
         let mut bytes = content(string);
         while let Some((&byte, rest)) = bytes.split_first() {
             bytes = rest;
-            len += (!is_separator(byte)) as usize;
+            if !is_separator(byte) {
+                assert!(!validate || byte.is_ascii_hexdigit(), "hex!: invalid hex character");
+                len += 1;
+            }
         }
         assert!(
             (len - start).is_multiple_of(2),
@@ -40,9 +57,15 @@ pub const fn stripped_len(mut strings: &[&str]) -> usize {
     len
 }
 
-/// Remove prefixes and separators. **Not constant-time.**
-pub const fn strip<const N: usize>(mut strings: &[&str]) -> [u8; N] {
+/// Remove prefixes and separators.
+#[cfg(test)]
+const fn strip<const N: usize>(strings: &[&str]) -> [u8; N] {
     let mut output = [0; N];
+    strip_into(strings, &mut output);
+    output
+}
+
+const fn strip_into(mut strings: &[&str], output: &mut [u8]) {
     let mut written = 0;
     while let Some((string, rest)) = strings.split_first() {
         strings = rest;
@@ -55,8 +78,19 @@ pub const fn strip<const N: usize>(mut strings: &[&str]) -> [u8; N] {
             }
         }
     }
-    assert!(written == N, "hex!: incorrect output length");
-    output
+    assert!(written == output.len(), "hex!: incorrect output length");
+}
+
+/// Decode the normalized digits without introducing names at the call site.
+/// **Not constant-time.**
+pub const fn decode<const N: usize>(strings: &[&str]) -> [u8; N] {
+    // Two digits per byte, without requiring generic const expressions.
+    let mut digits = [[0; 2]; N];
+    strip_into(strings, digits.as_flattened_mut());
+    match crate::const_decode_to_array(digits.as_flattened()) {
+        Ok(bytes) => bytes,
+        Err(_) => panic!("hex!: invalid hex character"),
+    }
 }
 
 /// Decode hexadecimal strings into a `[u8; N]` at compile time.
@@ -156,16 +190,11 @@ pub const fn strip<const N: usize>(mut strings: &[&str]) -> [u8; N] {
 macro_rules! hex {
     ($($s:literal)*) => { $crate::hex!(@decode $($s),*) };
     ($($s:expr),+ $(,)?) => { $crate::hex!(@decode $($s),*) };
-    (@decode $($s:expr),*) => {{
-        const STRINGS: &[&::core::primitive::str] = &[$($s),*];
-        const LEN: ::core::primitive::usize = $crate::literal::stripped_len(STRINGS);
-        const HEX: [::core::primitive::u8; LEN] = $crate::literal::strip(STRINGS);
-        const BYTES: [::core::primitive::u8; LEN / 2] = match $crate::const_decode_to_array(&HEX) {
-            ::core::result::Result::Ok(bytes) => bytes,
-            ::core::result::Result::Err(_) => ::core::panic!("hex!: invalid hex character"),
-        };
-        BYTES
-    }};
+    (@decode $($s:expr),*) => {
+        const {
+            $crate::literal::decode::<{ $crate::literal::decoded_len(&[$($s),*]) }>(&[$($s),*])
+        }
+    };
 }
 
 /// Additional `compile_fail` doctests for `hex!` kept out of public docs.
@@ -299,6 +328,8 @@ mod tests {
         prop_assert_eq!(normalized.as_slice(), expected.as_bytes());
         let decoded = const_decode_to_array::<N>(&normalized).unwrap();
         prop_assert_eq!(decoded.as_slice(), bytes);
+        prop_assert_eq!(super::decoded_len(inputs), N);
+        prop_assert_eq!(super::decode::<N>(inputs), decoded);
         Ok(())
     }
 
