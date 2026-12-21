@@ -184,6 +184,13 @@ to measure a new revision. Only pushes to main update the benchmark dashboard.
 
 ## Testing
 
+### SIMD code generation
+
+[Browse the assembly for all 15 SIMD kernels](tests/codegen/README.md).
+CI compares the optimized instructions and lookup tables against these
+snapshots. Run `RUSTUP_TOOLCHAIN=1.100.1 python3 scripts/check-codegen.py`
+to see the same diff locally.
+
 ### Fuzzing
 
 Three [cargo-fuzz] targets in `fuzz/fuzz_targets/` cover the public API:

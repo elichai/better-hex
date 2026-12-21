@@ -200,6 +200,9 @@ jobs:
           RUSTFLAGS: -C target-feature=+simd128
         run: cargo clippy --locked --lib --target wasm32-unknown-unknown --no-default-features --features alloc,serde,heapless,arrayvec -- -D warnings
 
+      - name: Compare SIMD assembly snapshots
+        run: python3 scripts/check-codegen.py
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
