@@ -19,6 +19,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # rust-toolchain publishes branches for unreleased compilers. Update
+    # the pinned Rust version and README together after a stable release.
+    ignore:
+      - dependency-name: "dtolnay/rust-toolchain"
     groups:
       github-actions:
         patterns:

@@ -32,12 +32,12 @@ jobs:
           - arch: aarch64
             runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.97.0
-        uses: dtolnay/rust-toolchain@1.97.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -69,14 +69,14 @@ jobs:
         # Keep all implementations and sizes of each suite on the same CPU.
         suite: [check, decode, display, encode, traits]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           # Include the base parent of the PR merge commit.
           fetch-depth: 2
 
-      - name: Install Rust 1.97.0
-        uses: dtolnay/rust-toolchain@1.97.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -137,7 +137,7 @@ jobs:
           - arch: aarch64
             bench_dir: dev/bench/aarch64
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
         with:
