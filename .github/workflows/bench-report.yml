@@ -1,0 +1,38 @@
+name: PR benchmark report
+
+# Only the default branch's workflow can post comments, including on forks.
+# Never check out PR code or run anything from the benchmark artifacts here.
+on:
+  workflow_run:
+    workflows: [Benchmarks]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  report:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/bench.yml' &&
+      startsWith(github.event.workflow_run.display_title, 'Benchmark PR #')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          pattern: bench-*
+          path: ${{ runner.temp }}/results
+
+      - name: Compare timings and comment on the matching PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/bench_report.py "$RUNNER_TEMP/results"
