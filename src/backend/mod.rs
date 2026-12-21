@@ -318,9 +318,9 @@ mod boundary_tests {
     use super::{check, decode, encode};
     use crate::error::Error;
 
-    /// SIMD chunk boundary sizes: just below, at, and just above the
-    /// 16-byte (SSSE3/NEON), 32-byte (AVX2), 64-byte, and 128-byte marks.
-    const BOUNDARY_SIZES: [usize; 12] = [15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129];
+    /// Decoded sizes around SIMD boundaries. At 48 bytes the AVX2 decoder
+    /// handles a full 32-byte block followed by one unpaired vector.
+    const BOUNDARY_SIZES: [usize; 15] = [15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 127, 128, 129];
 
     fn encode_hex(input: &[u8]) -> Vec<u8> {
         let mut out = vec![MaybeUninit::uninit(); input.len() * 2];

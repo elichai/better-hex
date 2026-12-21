@@ -519,8 +519,9 @@ unsafe fn decode_chunk_256(
 /// Hex-decode `input` into `output` using AVX2.
 ///
 /// Processes 64 hex chars (two `__m256i` loads → 32 output bytes) per
-/// iteration. Accumulates error bits across all chunks without branching
-/// on validity (constant-time).
+/// iteration, then one more vector if at least 32 hex chars remain.
+/// Accumulates error bits across all chunks without branching on validity
+/// (constant-time).
 ///
 /// # Safety
 ///
@@ -535,37 +536,54 @@ unsafe fn decode_avx2_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
     unsafe {
         let mut err_accum = 0u32;
 
-        if byte_len >= 32 {
-            let delta_check = _mm256_broadcastsi128_si256(decode_delta_check_128());
-            let delta_rebase = _mm256_broadcastsi128_si256(decode_delta_rebase_128());
-            let one = _mm256_set1_epi8(1);
-            let mask_hi = _mm256_set1_epi8(0x0F);
-            let weights = _mm256_set1_epi16(0x0110);
+        let delta_check = _mm256_broadcastsi128_si256(decode_delta_check_128());
+        let delta_rebase = _mm256_broadcastsi128_si256(decode_delta_rebase_128());
+        let one = _mm256_set1_epi8(1);
+        let mask_hi = _mm256_set1_epi8(0x0F);
+        let weights = _mm256_set1_epi16(0x0110);
 
-            // AVX2: 32 output bytes per iteration (64 hex chars).
-            while byte_len >= 32 {
-                let chunk0 = _mm256_loadu_si256(src.cast());
-                let chunk1 = _mm256_loadu_si256(src.add(32).cast());
+        // AVX2: 32 output bytes per iteration (64 hex chars).
+        while byte_len >= 32 {
+            let chunk0 = _mm256_loadu_si256(src.cast());
+            let chunk1 = _mm256_loadu_si256(src.add(32).cast());
 
-                let (packed16_0, check0) = decode_chunk_256(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
-                let (packed16_1, check1) = decode_chunk_256(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
+            let (packed16_0, check0) = decode_chunk_256(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
+            let (packed16_1, check1) = decode_chunk_256(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
 
-                let combined_check = _mm256_or_si256(check0, check1);
-                err_accum |= _mm256_movemask_epi8(combined_check) as u32;
+            let combined_check = _mm256_or_si256(check0, check1);
+            err_accum |= _mm256_movemask_epi8(combined_check) as u32;
 
-                // Combine two chunks' packed16 into one full 32-byte output:
-                //   packus(p0, p1) lane 0: [pack(p0_lane0), pack(p1_lane0)] = [c0_lo_8b, c1_lo_8b]
-                //   packus(p0, p1) lane 1: [pack(p0_lane1), pack(p1_lane1)] = [c0_hi_8b, c1_hi_8b]
-                //   permute4x64(combined, 0b_11_01_10_00): qwords (0, 2, 1, 3) →
-                //     [c0_lo_8b, c0_hi_8b, c1_lo_8b, c1_hi_8b] = c0 (16B) followed by c1 (16B).
-                let combined = _mm256_packus_epi16(packed16_0, packed16_1);
-                let result = _mm256_permute4x64_epi64(combined, 0b_11_01_10_00);
-                _mm256_storeu_si256(dst.cast(), result);
+            // Combine two chunks' packed16 into one full 32-byte output:
+            //   packus(p0, p1) lane 0: [pack(p0_lane0), pack(p1_lane0)] = [c0_lo_8b, c1_lo_8b]
+            //   packus(p0, p1) lane 1: [pack(p0_lane1), pack(p1_lane1)] = [c0_hi_8b, c1_hi_8b]
+            //   permute4x64(combined, 0b_11_01_10_00): qwords (0, 2, 1, 3) →
+            //     [c0_lo_8b, c0_hi_8b, c1_lo_8b, c1_hi_8b] = c0 (16B) followed by c1 (16B).
+            let combined = _mm256_packus_epi16(packed16_0, packed16_1);
+            let result = _mm256_permute4x64_epi64(combined, 0b_11_01_10_00);
+            _mm256_storeu_si256(dst.cast(), result);
 
-                src = src.add(64);
-                dst = dst.add(32);
-                byte_len -= 32;
-            }
+            src = src.add(64);
+            dst = dst.add(32);
+            byte_len -= 32;
+        }
+
+        // Keep exact multiples of 64 hex chars out of the tail paths.
+        if byte_len == 0 {
+            return err_accum;
+        }
+
+        // Decode one unpaired vector (32 hex chars). Pack its low and
+        // high lanes in order into a single 16-byte store.
+        if byte_len >= 16 {
+            let chunk = _mm256_loadu_si256(src.cast());
+            let (words, check) = decode_chunk_256(chunk, delta_check, delta_rebase, one, mask_hi, weights);
+            err_accum |= _mm256_movemask_epi8(check) as u32;
+            let packed = _mm_packus_epi16(_mm256_castsi256_si128(words), _mm256_extracti128_si256::<1>(words));
+            _mm_storeu_si128(dst.cast(), packed);
+
+            src = src.add(32);
+            dst = dst.add(16);
+            byte_len -= 16;
         }
 
         // Tail: fall through to SSSE3.
