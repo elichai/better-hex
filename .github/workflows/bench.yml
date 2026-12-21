@@ -12,7 +12,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  benchmark:
+  benchmark-pr:
+    name: Performance check (PR, ${{ matrix.arch }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.runs-on }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs-on: ubuntu-latest
+          - arch: aarch64
+            runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.97.0
+        uses: dtolnay/rust-toolchain@1.97.0
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: benchmark-push
+          save-if: false
+
+      # Run every case once. Only pushes to main collect timing samples.
+      - name: Test benchmark cases
+        run: >-
+          cargo bench --locked --features _bench_internals,serde
+          --bench encode --bench decode --bench check
+          --bench display --bench traits -- --test
+
+  benchmark-push:
+    if: github.event_name == 'push'
     name: Performance check (${{ matrix.platform.arch }}, ${{ matrix.suite }})
     runs-on: ${{ matrix.platform.os }}
     permissions:
@@ -36,9 +72,8 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          # Reuse the existing per-architecture cache with one writer per arch.
-          shared-key: benchmark-push
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.suite == 'check' }}
+          # All suites share dependencies. Save once per architecture.
+          save-if: ${{ matrix.suite == 'check' }}
 
       - name: Run benchmarks
         shell: bash
@@ -55,7 +90,6 @@ jobs:
           grep -q '^test .* [.][.][.] bench:' ${{ matrix.suite }}.txt
 
       - name: Upload benchmark result
-        if: github.event_name == 'push'
         uses: actions/upload-artifact@v7
         with:
           name: bench-${{ matrix.platform.arch }}-${{ matrix.suite }}
@@ -66,7 +100,7 @@ jobs:
   # should not block publishing a complete set of results for the other.
   publish:
     name: Publish benchmarks (${{ matrix.arch }})
-    needs: benchmark
+    needs: benchmark-push
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
