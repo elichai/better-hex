@@ -110,17 +110,13 @@ pub fn deserialize<'de, T: crate::FromHex, D: Deserializer<'de>>(deserializer: D
 ///
 /// Use as `#[serde(with = "better_hex::serde::upper")]`.
 pub mod upper {
+    pub use super::deserialize;
     use crate::ToHex;
-    use serde::{Deserializer, Serializer};
+    use serde::Serializer;
 
     /// Serialize bytes as uppercase hex (no prefix).
     pub fn serialize<T: ToHex + ?Sized, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
         value.serialize::<_, false>(serializer, true)
-    }
-
-    /// Deserialize bytes from a hex string (no prefix).
-    pub fn deserialize<'de, T: crate::FromHex, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
-        deserializer.deserialize_str(super::HexVisitor::<T, false>(core::marker::PhantomData))
     }
 }
 
@@ -155,18 +151,12 @@ pub mod prefixed {
 ///
 /// See [`prefixed`] for constant-time notes on prefix validation.
 pub mod upper_prefixed {
+    pub use super::prefixed::deserialize;
     use crate::ToHex;
-    use serde::{Deserializer, Serializer};
+    use serde::Serializer;
 
     /// Serialize bytes as uppercase hex with a `"0x"` prefix.
     pub fn serialize<T: ToHex + ?Sized, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
         value.serialize::<_, true>(serializer, true)
-    }
-
-    /// Deserialize bytes from a `"0x"`-prefixed hex string.
-    ///
-    /// See [`super::prefixed::deserialize`] for constant-time notes.
-    pub fn deserialize<'de, T: crate::FromHex, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
-        deserializer.deserialize_str(super::HexVisitor::<T, true>(core::marker::PhantomData))
     }
 }
