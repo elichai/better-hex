@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1](https://github.com/elichai/better-hex/compare/v1.2.0...v1.2.1) - 2026-12-21
+
+### Fixed
+
+- prevent hex! from shadowing caller constants ([#40](https://github.com/elichai/better-hex/pull/40))
+
+### Other
+
+- streamline x86 hex encoding and validation and bound Wasm and NEON tails ([#57](https://github.com/elichai/better-hex/pull/57))
+- show and diff the full assembly of all 15 SIMD kernels ([#47](https://github.com/elichai/better-hex/pull/47))
+- update checkout to v7 and pin Rust 1.100.1 ([#36](https://github.com/elichai/better-hex/pull/36))
+- handle short x86 and NEON tails with bounded SIMD loads ([#54](https://github.com/elichai/better-hex/pull/54))
+- smoke-test PRs by default and compare benchmarks on demand ([#53](https://github.com/elichai/better-hex/pull/53))
+- *(serde)* share deserializers between case variants ([#45](https://github.com/elichai/better-hex/pull/45))
+- explain how input size and CPU affect const fn performance at runtime ([#52](https://github.com/elichai/better-hex/pull/52))
+- construct HexStr in its own module and remove Container::Handle ([#49](https://github.com/elichai/better-hex/pull/49))
+- restrict raw decoding to byte containers in the type signature ([#48](https://github.com/elichai/better-hex/pull/48))
+- use flat match arms for SIMD dispatch ([#42](https://github.com/elichai/better-hex/pull/42))
+- *(deps)* bump the cargo-minor-patch group across 1 directory with 5 updates ([#39](https://github.com/elichai/better-hex/pull/39))
+- *(deps)* bump faster-hex from 0.10.0 to 2.1.0 ([#38](https://github.com/elichai/better-hex/pull/38))
+- use checked slice advances in SIMD validators ([#43](https://github.com/elichai/better-hex/pull/43))
+- fail CT checks when Memcheck is inactive and report available tiers ([#46](https://github.com/elichai/better-hex/pull/46))
+- share ToHex slice delegation across five container types ([#50](https://github.com/elichai/better-hex/pull/50))
+- declare Rust 1.93 as the minimum library toolchain ([#51](https://github.com/elichai/better-hex/pull/51))
+- use the spare capacity APIs in heapless and ArrayVec ([#44](https://github.com/elichai/better-hex/pull/44))
+- make examples and links work without alloc or serde ([#41](https://github.com/elichai/better-hex/pull/41))
+- *(deps)* bump crabgrind from 0.2.6 to 0.6.0 ([#22](https://github.com/elichai/better-hex/pull/22))
+
 ## [1.2.0](https://github.com/elichai/better-hex/compare/v1.1.1...v1.2.0) - 2026-11-29
 
 ### Added
