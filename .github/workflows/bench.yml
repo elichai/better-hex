@@ -36,8 +36,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust 1.97.0
-        uses: dtolnay/rust-toolchain@1.120.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -75,8 +75,8 @@ jobs:
           # Include the base parent of the PR merge commit.
           fetch-depth: 2
 
-      - name: Install Rust 1.97.0
-        uses: dtolnay/rust-toolchain@1.120.0
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
