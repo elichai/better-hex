@@ -41,12 +41,13 @@
 //!
 //! # Performance: `const fn` vs runtime APIs
 //!
-//! The `const fn` codec APIs use scalar arithmetic, even when called at
-//! runtime. Use them for compile-time values such as literals and test
-//! vectors. For runtime data, prefer [`encode`], [`decode`], [`check`] and
-//! the corresponding runtime methods on [`HexStr`]. These select SIMD
-//! when supported. The speedup depends on the CPU and input length.
-//! Short inputs can fit entirely in the scalar tail.
+//! The `const fn` codec APIs always use scalar arithmetic. Depending on the
+//! input size and CPU, they can be much slower at runtime than the SIMD
+//! implementations.
+//!
+//! Use `const fn` for compile-time values such as literals and test vectors.
+//! For runtime data, prefer [`encode`], [`decode`], [`check`] and the corresponding
+//! methods on [`HexStr`]. These APIs select SIMD when supported.
 //!
 //! See the [benchmarks](https://github.com/elichai/better-hex#benchmarks)
 //! for throughput by architecture and input size.
