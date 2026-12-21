@@ -31,9 +31,9 @@ use core::{
 /// permits `bytemuck::bytes_of` (read-only) but not `bytemuck::cast`.
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub(crate) struct RawHexStr<const N: usize, P: Prefix> {
-    pub(crate) prefix: P,
-    pub(crate) bytes: [[u8; 2]; N],
+struct RawHexStr<const N: usize, P: Prefix> {
+    prefix: P,
+    bytes: [[u8; 2]; N],
 }
 
 // Manual `NoUninit` impl: bytemuck's `#[derive(NoUninit)]` refuses generic
@@ -80,7 +80,7 @@ unsafe impl<const N: usize, P: Prefix> NoUninit for RawHexStr<N, P> {}
 /// contract is exactly this invariant.
 #[derive(Copy, Clone)]
 pub struct HexStr<const N: usize, P: Prefix = NoPrefix> {
-    pub(crate) inner: RawHexStr<N, P>,
+    inner: RawHexStr<N, P>,
 }
 
 // All construction and raw-byte access lives in this single `impl` block
@@ -107,6 +107,26 @@ impl<const N: usize, P: Prefix> HexStr<N, P> {
     /// Encode `input` bytes into an uppercase hex string.
     pub fn encode_upper(input: &[u8; N]) -> Self {
         HexTarget::encode_hex_upper(input).expect("Cannot fail, sizes are exact")
+    }
+
+    #[inline]
+    fn encode_slice(input: &[u8], upper: bool) -> Result<Self, Error> {
+        // Report lengths in hex digits, excluding the optional prefix.
+        if input.len() != N {
+            return Err(Error::InvalidLength {
+                expected: N * 2,
+                got: input.len() * 2,
+            });
+        }
+        let mut bytes = MaybeUninit::<[[u8; 2]; N]>::uninit();
+        backend::encode(input, maybe_uninit::as_bytes_mut(&mut bytes), upper)?;
+        Ok(Self {
+            inner: RawHexStr {
+                prefix: P::VALUE,
+                // SAFETY: encode initialized all N pairs with hex ASCII on success.
+                bytes: unsafe { bytes.assume_init() },
+            },
+        })
     }
 
     /// Encode bytes to lowercase hex at compile time.
@@ -285,6 +305,18 @@ impl<const N: usize, P: Prefix> HexStr<N, P> {
         debug_assert!(err == 0, "HexStr contained invalid hex bytes");
         // SAFETY: `scalar::decode_inner` initialized all `N` bytes.
         unsafe { out.assume_init() }
+    }
+}
+
+impl<const N: usize, P: Prefix> HexTarget for HexStr<N, P> {
+    type Error = Error;
+
+    fn encode_hex(bytes: impl AsRef<[u8]>) -> Result<Self, Self::Error> {
+        Self::encode_slice(bytes.as_ref(), false)
+    }
+
+    fn encode_hex_upper(bytes: impl AsRef<[u8]>) -> Result<Self, Self::Error> {
+        Self::encode_slice(bytes.as_ref(), true)
     }
 }
 
