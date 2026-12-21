@@ -301,89 +301,54 @@ impl<U: ToHex + ?Sized> ToHex for &U {
     }
 }
 
+// Containers that dereference to [u8] share the slice implementation.
+// Arrays and references above have their own serialization behavior.
+#[cfg(any(feature = "alloc", feature = "heapless", feature = "arrayvec"))]
+macro_rules! forward_to_slice {
+    () => {
+        #[inline]
+        fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result {
+            <[u8] as ToHex>::write_hex(self, w, upper)
+        }
+        #[inline]
+        fn encode_hex<T: HexTarget>(&self) -> Result<T, T::Error> {
+            <[u8] as ToHex>::encode_hex(self)
+        }
+        #[inline]
+        fn encode_hex_upper<T: HexTarget>(&self) -> Result<T, T::Error> {
+            <[u8] as ToHex>::encode_hex_upper(self)
+        }
+    };
+}
+
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 impl ToHex for alloc::vec::Vec<u8> {
-    #[inline]
-    fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result {
-        <[u8] as ToHex>::write_hex(self, w, upper)
-    }
-    #[inline]
-    fn encode_hex<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex(self)
-    }
-    #[inline]
-    fn encode_hex_upper<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex_upper(self)
-    }
+    forward_to_slice!();
 }
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 impl ToHex for alloc::boxed::Box<[u8]> {
-    #[inline]
-    fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result {
-        <[u8] as ToHex>::write_hex(self, w, upper)
-    }
-    #[inline]
-    fn encode_hex<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex(self)
-    }
-    #[inline]
-    fn encode_hex_upper<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex_upper(self)
-    }
+    forward_to_slice!();
 }
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 impl ToHex for alloc::borrow::Cow<'_, [u8]> {
-    #[inline]
-    fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result {
-        <[u8] as ToHex>::write_hex(self, w, upper)
-    }
-    #[inline]
-    fn encode_hex<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex(self)
-    }
-    #[inline]
-    fn encode_hex_upper<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex_upper(self)
-    }
+    forward_to_slice!();
 }
 
 #[cfg(feature = "heapless")]
 #[cfg_attr(docsrs, doc(cfg(feature = "heapless")))]
 impl<const N: usize> ToHex for heapless::Vec<u8, N> {
-    #[inline]
-    fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result {
-        <[u8] as ToHex>::write_hex(self, w, upper)
-    }
-    #[inline]
-    fn encode_hex<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex(self)
-    }
-    #[inline]
-    fn encode_hex_upper<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex_upper(self)
-    }
+    forward_to_slice!();
 }
 
 #[cfg(feature = "arrayvec")]
 #[cfg_attr(docsrs, doc(cfg(feature = "arrayvec")))]
 impl<const N: usize> ToHex for arrayvec::ArrayVec<u8, N> {
-    #[inline]
-    fn write_hex<W: fmt::Write>(&self, w: &mut W, upper: bool) -> fmt::Result {
-        <[u8] as ToHex>::write_hex(self, w, upper)
-    }
-    #[inline]
-    fn encode_hex<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex(self)
-    }
-    #[inline]
-    fn encode_hex_upper<T: HexTarget>(&self) -> Result<T, T::Error> {
-        <[u8] as ToHex>::encode_hex_upper(self)
-    }
+    forward_to_slice!();
 }
 
 #[cfg(feature = "alloc")]
