@@ -255,9 +255,6 @@ pub unsafe fn decode_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
 
     // OR-accumulate per-iter check vectors and reduce once at exit, replacing
     // the per-iter cross-lane `vmaxvq_u8` with a single-cycle `orr.16b`.
-    // Do NOT mirror this on x86 — `pmovmskb` runs on a port disjoint from
-    // the SIMD ALU on Zen, where the same transform regresses; see the
-    // module-level note in backend/x86.rs.
     let mut acc_check = vdupq_n_u8(0);
 
     let decode_chunk = |v0, v1| {
@@ -396,9 +393,6 @@ fn check_inner_neon(mut input: &[u8]) -> u8 {
     let c_5 = vdupq_n_u8(5);
     // AND-accumulate per-iter `valid` vectors and reduce once at exit:
     // lane i of `acc_valid` stays 0xFF iff every chunk had lane i = 0xFF.
-    // Do NOT mirror this on x86 — `pmovmskb` runs on a port disjoint from
-    // the SIMD ALU on Zen, where the same transform regresses; see the
-    // module-level note in backend/x86.rs.
     let mut acc_valid = vdupq_n_u8(0xFF);
 
     while input.len() >= 32 {

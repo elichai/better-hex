@@ -1,48 +1,56 @@
 .intel_syntax noprefix
 decode_avx512:
-    xor             eax, eax
     cmp             rdx, 64
     jb              .LBB1
-    vpternlogd      zmm0, zmm0, zmm0, 255
-    vmovdqa64       zmm1, zmmword ptr [rip + .LC0]
-    vmovdqa64       zmm2, zmmword ptr [rip + .LC1]
-    vmovdqa64       zmm3, zmmword ptr [rip + .LC2]
-    vpbroadcastw    zmm4, word ptr [rip + .LC3]
+    vpxor           xmm0, xmm0, xmm0
+    vpternlogd      zmm1, zmm1, zmm1, 255
+    vmovdqa64       zmm2, zmmword ptr [rip + .LC0]
+    vmovdqa64       zmm3, zmmword ptr [rip + .LC1]
+    vmovdqa64       zmm4, zmmword ptr [rip + .LC2]
+    vpbroadcastw    zmm5, word ptr [rip + .LC3]
     .p2align        4
-.LBB5:
-    vpaddb          zmm5, zmm0, zmmword ptr [rdi]
-    vpsrlw          zmm6, zmm5, 4
-    vpandq          zmm6, zmm6, zmm1
-    vpshufb         zmm7, zmm2, zmm6
-    vpaddb          zmm7, zmm7, zmm5
-    vpshufb         zmm6, zmm3, zmm6
-    vpaddb          zmm5, zmm6, zmm5
-    vpaddb          zmm6, zmm0, zmmword ptr [rdi + 64]
-    vpmaddubsw      zmm5, zmm5, zmm4
-    vpsrlw          zmm8, zmm6, 4
-    vpandq          zmm8, zmm8, zmm1
-    vpshufb         zmm9, zmm2, zmm8
-    vpaddb          zmm9, zmm9, zmm6
-    vporq           zmm7, zmm9, zmm7
-    vpshufb         zmm8, zmm3, zmm8
-    vpaddb          zmm6, zmm8, zmm6
-    vpmaddubsw      zmm6, zmm6, zmm4
-    vpmovb2m        k0, zmm7
-    kmovq           rcx, k0
-    or              rax, rcx
-    vpmovwb         ymmword ptr [rsi], zmm5
-    vpmovwb         ymmword ptr [rsi + 32], zmm6
+.LBB6:
+    vpaddb          zmm6, zmm1, zmmword ptr [rdi]
+    vpsrlw          zmm7, zmm6, 4
+    vpandq          zmm7, zmm7, zmm2
+    vpshufb         zmm8, zmm3, zmm7
+    vpaddb          zmm8, zmm8, zmm6
+    vpshufb         zmm7, zmm4, zmm7
+    vpaddb          zmm6, zmm7, zmm6
+    vpmaddubsw      zmm6, zmm6, zmm5
+    vpaddb          zmm7, zmm1, zmmword ptr [rdi + 64]
+    vpsrlw          zmm9, zmm7, 4
+    vpandq          zmm9, zmm9, zmm2
+    vpshufb         zmm10, zmm3, zmm9
+    vpaddb          zmm10, zmm10, zmm7
+    vpternlogq      zmm0, zmm10, zmm8, 254
+    vpshufb         zmm8, zmm4, zmm9
+    vpaddb          zmm7, zmm8, zmm7
+    vpmaddubsw      zmm7, zmm7, zmm5
+    vpmovwb         ymmword ptr [rsi], zmm6
+    vpmovwb         ymmword ptr [rsi + 32], zmm7
     sub             rdi, -128
     add             rsi, 64
     add             rdx, -64
     cmp             rdx, 63
-    ja              .LBB5
-.LBB1:
+    ja              .LBB6
+    vpmovb2m        k0, zmm0
+    kmovq           rax, k0
     test            rdx, rdx
-    je              .LBB23
+    jne             .LBB3
+.LBB25:
+    test            rax, rax
+    setne           al
+    vzeroupper
+    ret
+.LBB1:
+    xor             eax, eax
+    test            rdx, rdx
+    je              .LBB25
+.LBB3:
     xor             r8d, r8d
     cmp             rdx, 32
-    jb              .LBB3
+    jb              .LBB4
     vpcmpeqd        ymm0, ymm0, ymm0
     vpaddb          ymm1, ymm0, ymmword ptr [rdi]
     vpsrlw          ymm2, ymm1, 4
@@ -70,17 +78,17 @@ decode_avx512:
     vpor            ymm0, ymm0, ymm1
     vpmovmskb       ecx, ymm0
     add             rdx, -32
-    je              .LBB22
+    je              .LBB24
     add             rsi, 32
     add             rdi, 64
     cmp             rdx, 16
-    jae             .LBB9
-    jmp             .LBB10
-.LBB3:
+    jae             .LBB11
+    jmp             .LBB12
+.LBB4:
     xor             ecx, ecx
     cmp             rdx, 16
-    jb              .LBB10
-.LBB9:
+    jb              .LBB12
+.LBB11:
     vpcmpeqd        xmm0, xmm0, xmm0
     vpaddb          xmm1, xmm0, xmmword ptr [rdi]
     vpsrlw          xmm2, xmm1, 4
@@ -109,13 +117,13 @@ decode_avx512:
     vpaddb          xmm1, xmm2, xmm1
     vpor            xmm0, xmm0, xmm1
     vpmovmskb       r8d, xmm0
-.LBB10:
+.LBB12:
     cmp             rdx, 8
-    jae             .LBB11
+    jae             .LBB13
     test            rdx, rdx
-    jne             .LBB13
-    jmp             .LBB21
-.LBB11:
+    jne             .LBB15
+    jmp             .LBB23
+.LBB13:
     vpcmpeqd        xmm0, xmm0, xmm0
     vpaddb          xmm0, xmm0, xmmword ptr [rdi]
     vpsrlw          xmm1, xmm0, 4
@@ -135,26 +143,26 @@ decode_avx512:
     add             rsi, 8
     add             rdx, -8
     test            rdx, rdx
-    je              .LBB21
-.LBB13:
+    je              .LBB23
+.LBB15:
     cmp             rdx, 3
-    jbe             .LBB14
+    jbe             .LBB16
     vmovsd          xmm0, qword ptr [rdi + 2*rdx - 8]
     vmovsd          xmm1, qword ptr [rdi]
     vmovlhps        xmm0, xmm1, xmm0
-    jmp             .LBB17
-.LBB14:
+    jmp             .LBB19
+.LBB16:
     cmp             rdx, 1
-    jne             .LBB15
+    jne             .LBB17
     vpbroadcastw    xmm0, word ptr [rdi]
     vpbroadcastw    xmm1, word ptr [rdi + 2*rdx - 2]
     vpblendd        xmm0, xmm0, xmm1, 12
-    jmp             .LBB17
-.LBB15:
+    jmp             .LBB19
+.LBB17:
     vmovss          xmm0, dword ptr [rdi]
     vmovss          xmm1, dword ptr [rdi + 2*rdx - 4]
     vshufps         xmm0, xmm0, xmm1, 0
-.LBB17:
+.LBB19:
     vpcmpeqd        xmm1, xmm1, xmm1
     vpaddb          xmm0, xmm0, xmm1
     vpsrlw          xmm1, xmm0, 4
@@ -171,24 +179,23 @@ decode_avx512:
     vpackuswb       xmm0, xmm0, xmm0
     vpsrldq         xmm1, xmm0, 4
     cmp             rdx, 3
-    jbe             .LBB18
+    jbe             .LBB20
     vmovd           dword ptr [rsi], xmm0
     vmovd           dword ptr [rsi + rdx - 4], xmm1
-    jmp             .LBB21
-.LBB18:
-    cmp             rdx, 1
-    jne             .LBB20
-    vpextrb         byte ptr [rsi], xmm0, 0
-    jmp             .LBB21
+    jmp             .LBB23
 .LBB20:
+    cmp             rdx, 1
+    jne             .LBB22
+    vpextrb         byte ptr [rsi], xmm0, 0
+    jmp             .LBB23
+.LBB22:
     vpextrw         word ptr [rsi], xmm0, 0
     vpextrw         word ptr [rsi + rdx - 2], xmm1, 0
-.LBB21:
+.LBB23:
     or              ecx, r8d
-.LBB22:
+.LBB24:
     mov             ecx, ecx
     or              rax, rcx
-.LBB23:
     test            rax, rax
     setne           al
     vzeroupper

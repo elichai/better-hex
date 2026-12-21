@@ -285,6 +285,23 @@ pub(crate) mod test_support {
                 assert!(!check(&invalid), "check accepted invalid hex at size {size}");
             }
         }
+
+        // A single bad lane must survive later valid vectors, the unpaired
+        // vector and the short tail. 'G' maps to 16 in the Wasm decoder,
+        // so checking only the sign bit before packing would miss it.
+        const HEX_LEN: usize = 2 * 128 + 64 + 32 + 14;
+        let mut hex = [b'0'; HEX_LEN];
+        let mut decoded = [MaybeUninit::uninit(); HEX_LEN / 2];
+        for pos in (0..HEX_LEN).step_by(16).chain([HEX_LEN - 1]) {
+            hex[pos] = b'G';
+            assert!(!check(&hex), "check lost error at {pos}");
+            assert_eq!(
+                decode(&hex, &mut decoded),
+                Err(Error::InvalidEncoding),
+                "decode lost error at {pos}"
+            );
+            hex[pos] = b'0';
+        }
     }
 }
 
