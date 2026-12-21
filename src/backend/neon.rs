@@ -1,7 +1,7 @@
 //! AArch64 NEON hex encoding, decoding, and validation backend.
 //!
 //! Processes 16 bytes at a time (encode/check) or 32 hex characters at a time
-//! (decode). Decode and check use bounded prefix and suffix loads for short tails.
+//! (decode). All three kernels use bounded prefix and suffix loads for short tails.
 //!
 //! # Encoding algorithm
 //!
@@ -17,11 +17,8 @@
 //!       that each input byte produces two adjacent hex characters.
 //!    d. Store the resulting 32 bytes to the output buffer.
 //! 3. Handle a remaining aligned 16-byte chunk if present.
-//! 4. For the final < 16 bytes, if the remaining tail is >= 4 bytes and the
-//!    total input is >= 16 bytes, use an overlapping NEON read of the last 16
-//!    input bytes (the overlapping portion produces identical output, so the
-//!    overwrite is harmless). Tiny tails (< 4 bytes) or inputs < 16 bytes fall
-//!    back to scalar, as scalar is cheaper for very short sequences.
+//! 4. Encode the first and last power-of-two blocks of the tail in the
+//!    two halves of a vector, writing only the corresponding output bytes.
 //!
 //! # Decoding algorithm (Mula-Langdale variant)
 //!
@@ -74,7 +71,6 @@
 #![allow(clippy::doc_overindented_list_items)]
 
 use super::InvalidEncoding;
-use crate::backend::scalar;
 use core::arch::aarch64::*;
 
 /// Load the lower- or upper-case hex alphabet into a NEON register.
@@ -91,9 +87,8 @@ fn hex_lut(upper: bool) -> uint8x16_t {
 
 /// NEON hex encoder — processes 32 input bytes (producing 64 hex chars) per
 /// main loop iteration using 2x-unrolled table lookup. A single remaining
-/// 16-byte chunk is handled separately, and the final < 16 bytes use an
-/// overlapping NEON read (re-encoding the last 16 bytes) when the tail is
-/// >= 4 bytes and the total input is >= 16 bytes; otherwise scalar is used.
+/// 16-byte chunk is handled separately. The last 1–15 bytes use bounded
+/// loads even when the entire input is shorter than a vector.
 ///
 /// # Safety
 ///
@@ -107,9 +102,6 @@ pub unsafe fn encode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize, 
     // `#[target_feature(enable = "neon")]`; only pointer loads/stores and
     // pointer arithmetic require `unsafe`.
     let mask_lo = vdupq_n_u8(0x0F);
-
-    // Save the original total length for the overlapping-tail heuristic.
-    let orig_byte_len = byte_len;
 
     // Process 32 bytes (2x16) per iteration to reduce loop overhead
     // and give the OoO engine more independent work per iteration.
@@ -164,31 +156,33 @@ pub unsafe fn encode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize, 
         byte_len -= 16;
     }
 
-    // Handle the final < 16 bytes. Use an overlapping NEON read of the last
-    // 16 input bytes when the tail is >= 4 bytes (worth the SIMD overhead)
-    // and the total input is >= 16 bytes (so the overlap is valid). For
-    // tiny tails (< 4 bytes) the scalar path is cheaper.
-    if byte_len > 0 {
-        if byte_len >= 4 && orig_byte_len >= 16 {
-            // SAFETY: `orig_byte_len >= 16` and `byte_len < 16`, so backing up
-            // by `16 - byte_len` lands within the original input/output buffers.
-            let (overlap_src, overlap_dst) = unsafe { (src.sub(16 - byte_len), dst.sub(32 - byte_len * 2)) };
-            // SAFETY: `overlap_src` is valid for 16 reads.
-            let chunk = unsafe { vld1q_u8(overlap_src) };
-            let hi_nibbles = vshrq_n_u8::<4>(chunk);
-            let lo_nibbles = vandq_u8(chunk, mask_lo);
-            let hi_hex = vqtbl1q_u8(lut, hi_nibbles);
-            let lo_hex = vqtbl1q_u8(lut, lo_nibbles);
-            let zipped = vzipq_u8(hi_hex, lo_hex);
-            // SAFETY: `overlap_dst` is valid for 32 writes.
-            unsafe {
-                vst1q_u8(overlap_dst, zipped.0);
-                vst1q_u8(overlap_dst.add(16), zipped.1);
+    if byte_len != 0 {
+        // SAFETY: 1..=15 bytes remain. Each block from load_ends fits in
+        // 8 bytes. Store 2*w bytes at each end of the output. Overlapping
+        // stores write identical hex pairs for the shared input bytes.
+        unsafe {
+            let (first, last) = load_ends(src, byte_len);
+            let chunk = vcombine_u8(vget_low_u8(first), vget_low_u8(last));
+            let hi = vqtbl1q_u8(lut, vshrq_n_u8::<4>(chunk));
+            let lo = vqtbl1q_u8(lut, vandq_u8(chunk, mask_lo));
+            let zipped = vzipq_u8(hi, lo);
+            let end = dst.add(2 * byte_len);
+            if byte_len >= 8 {
+                vst1q_u8(dst, zipped.0);
+                vst1q_u8(end.sub(16), zipped.1);
+            } else if byte_len >= 4 {
+                vst1_u8(dst, vget_low_u8(zipped.0));
+                vst1_u8(end.sub(8), vget_low_u8(zipped.1));
+            } else if byte_len >= 2 {
+                dst.cast::<u32>()
+                    .write_unaligned(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(zipped.0)));
+                end.sub(4)
+                    .cast::<u32>()
+                    .write_unaligned(vgetq_lane_u32::<0>(vreinterpretq_u32_u8(zipped.1)));
+            } else {
+                dst.cast::<u16>()
+                    .write_unaligned(vgetq_lane_u16::<0>(vreinterpretq_u16_u8(zipped.0)));
             }
-        } else {
-            // SAFETY: `src` is valid for `byte_len` reads,
-            // `dst` is valid for `byte_len * 2` writes.
-            unsafe { scalar::encode_inner(src, dst, byte_len, upper) };
         }
     }
 }
