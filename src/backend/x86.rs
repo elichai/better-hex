@@ -14,9 +14,8 @@
 //! 5. Store 32 bytes.
 //!
 //! **AVX2 path** — processes 32 input bytes → 64 hex chars per iteration, same
-//! algorithm but 256-bit. After `vpunpcklbw`/`vpunpckhbw`, a
-//! `vperm2i128` fixup is needed because AVX2 unpack operates within
-//! 128-bit lanes.
+//! algorithm but 256-bit. One `vpermq` on the input arranges the bytes so
+//! the lane-local unpacks produce two consecutive output vectors.
 //!
 //! **AVX-512 VBMI path** — processes 64 input bytes → 128 hex chars per
 //! iteration, using `vpermi2b` (`_mm512_permutex2var_epi8`) to interleave
@@ -41,12 +40,11 @@
 //!
 //! # Error accumulation strategy
 //!
-//! Unlike NEON (where horizontal reduction is expensive so check vectors are
-//! OR-accumulated in a vector register and reduced once at exit), x86 runs
-//! `pmovmskb` / `vpmovb2m` per loop iteration into a scalar accumulator: on
-//! x86 microarchitectures (e.g. Zen) `pmovmskb` executes on a port disjoint
-//! from the SIMD ALU, so deferring it adds vector OR pressure on the hot ALU
-//! ports and regresses throughput.
+//! SSSE3 and AVX2 use `pmovmskb` to collect sign bits into a scalar
+//! accumulator in the loop. AVX-512BW combines two check vectors and the
+//! running vector with a three-way OR, then extracts the sign bits once
+//! after the loop. Only the presence of an invalid byte matters, so checks
+//! from different chunks can share a lane.
 //!
 //! # Check
 //!
@@ -175,12 +173,9 @@ pub unsafe fn encode_ssse3(src: *const u8, dst: *mut u8, byte_len: usize, upper:
 /// Processes 32 input bytes (→ 64 hex chars) per iteration, then falls
 /// through to [`encode_ssse3_inner`] for the remaining 1–31 bytes.
 ///
-/// ## Cross-lane fixup
-///
-/// AVX2 `vpunpcklbw`/`vpunpckhbw` operate independently on each 128-bit
-/// lane, producing an interleaving that is correct *within* each lane but
-/// in the wrong lane order. `vperm2i128` with imm8 = `0x20` (lo-lo) and
-/// `0x31` (hi-hi) reassembles the two halves correctly.
+/// The unpacks operate within 128-bit lanes. Permute the four input
+/// qwords to `[0, 2 | 1, 3]` first. The low unpack then emits the hex for
+/// qwords 0 and 1, and the high unpack emits the hex for 2 and 3.
 ///
 /// # Safety
 ///
@@ -197,7 +192,7 @@ unsafe fn encode_avx2_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: 
             let mask_lo = _mm256_set1_epi8(0x0F);
 
             while byte_len >= 32 {
-                let chunk = _mm256_loadu_si256(src.cast());
+                let chunk = _mm256_permute4x64_epi64::<0xD8>(_mm256_loadu_si256(src.cast()));
 
                 // Split nibbles.
                 let lo = _mm256_and_si256(chunk, mask_lo);
@@ -208,15 +203,8 @@ unsafe fn encode_avx2_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: 
                 let hex_hi = _mm256_shuffle_epi8(lut, hi);
 
                 // Interleave within lanes.
-                let interleaved_lo = _mm256_unpacklo_epi8(hex_hi, hex_lo);
-                let interleaved_hi = _mm256_unpackhi_epi8(hex_hi, hex_lo);
-
-                // Cross-lane fixup: reassemble the correct byte order.
-                // interleaved_lo has: [lane0_lo_interleave | lane1_lo_interleave]
-                // interleaved_hi has: [lane0_hi_interleave | lane1_hi_interleave]
-                // We need: [lane0_lo | lane0_hi] then [lane1_lo | lane1_hi]
-                let out0 = _mm256_permute2x128_si256(interleaved_lo, interleaved_hi, 0x20);
-                let out1 = _mm256_permute2x128_si256(interleaved_lo, interleaved_hi, 0x31);
+                let out0 = _mm256_unpacklo_epi8(hex_hi, hex_lo);
+                let out1 = _mm256_unpackhi_epi8(hex_hi, hex_lo);
 
                 // Store 64 bytes (two __m256i).
                 _mm256_storeu_si256(dst.cast(), out0);
@@ -697,11 +685,8 @@ pub unsafe fn check_ssse3(input: &[u8]) -> bool {
 /// Check whether every byte in `input` is a valid hex ASCII character,
 /// using AVX2 SIMD.
 ///
-/// Reuses the Lemire `delta_check` validation from the decode path: for
-/// each 32-byte chunk, broadcasts the 128-bit delta_check table to 256 bits
-/// and computes `vm1 + shuffle(delta_check, hash_key)`, checking that
-/// `_mm256_movemask_epi8 == 0` (all MSBs clear ⇒ all chars valid).
-/// Falls back to `check_ssse3` for the sub-32-byte tail.
+/// OR the two 32-byte check vectors before extracting their sign bits.
+/// Handle a single remaining vector, then use SSSE3 for the last 1–31 bytes.
 ///
 /// Accumulates validity across all chunks without early exit (constant-time).
 ///
@@ -717,15 +702,21 @@ unsafe fn check_avx2_impl(mut input: &[u8]) -> u32 {
         let mask_hi = _mm256_set1_epi8(0x0F);
         let mut err_accum = 0u32;
 
-        while input.len() >= 32 {
-            let chunk = _mm256_loadu_si256(input.as_ptr().cast());
-
+        let check_chunk = |chunk| {
             let vm1 = _mm256_sub_epi8(chunk, one);
             let hash_key = _mm256_and_si256(_mm256_srli_epi16(vm1, 4), mask_hi);
-            let check = _mm256_add_epi8(vm1, _mm256_shuffle_epi8(delta_check, hash_key));
+            _mm256_add_epi8(vm1, _mm256_shuffle_epi8(delta_check, hash_key))
+        };
 
+        while input.len() >= 64 {
+            let a = check_chunk(_mm256_loadu_si256(input.as_ptr().cast()));
+            let b = check_chunk(_mm256_loadu_si256(input.as_ptr().add(32).cast()));
+            err_accum |= _mm256_movemask_epi8(_mm256_or_si256(a, b)) as u32;
+            input = &input[64..];
+        }
+        if input.len() >= 32 {
+            let check = check_chunk(_mm256_loadu_si256(input.as_ptr().cast()));
             err_accum |= _mm256_movemask_epi8(check) as u32;
-
             input = &input[32..];
         }
 
@@ -859,11 +850,9 @@ pub unsafe fn encode_avx512(src: *const u8, dst: *mut u8, byte_len: usize, upper
 /// Decode a single 512-bit register (64 hex chars → 32 output bytes) using
 /// the Lemire algorithm, AVX-512BW variant.
 ///
-/// Returns `(packed_bytes, mask)` where `packed_bytes` is a `__m256i` with
-/// 32 decoded bytes, and `mask` is a `u64` bitmask from
-/// `_mm512_movepi8_mask` — one bit per byte, set if that byte was invalid.
-/// Callers OR multiple masks together (`korq` off the SIMD ALU ports), then
-/// branch once.
+/// Returns 32 decoded bytes and the check vector. Each check byte has its
+/// sign bit set iff the corresponding input was invalid. The caller ORs
+/// these vectors before extracting their sign bits.
 ///
 /// # Safety
 ///
@@ -876,7 +865,7 @@ unsafe fn decode_chunk_512(
     one: __m512i,
     mask_hi: __m512i,
     weights: __m512i,
-) -> (__m256i, u64) {
+) -> (__m256i, __m512i) {
     // SAFETY: caller guarantees AVX-512BW.
     unsafe {
         let vm1 = _mm512_sub_epi8(chunk, one);
@@ -885,16 +874,13 @@ unsafe fn decode_chunk_512(
         let check = _mm512_add_epi8(vm1, _mm512_shuffle_epi8(delta_check, hash_key));
         let nibbles = _mm512_add_epi8(vm1, _mm512_shuffle_epi8(delta_rebase, hash_key));
 
-        // movepi8_mask: one bit per byte, set if MSB is set (invalid).
-        let mask = _mm512_movepi8_mask(check);
-
         // Pack nibble pairs: hi*16 + lo via pmaddubsw, then truncate to u8.
         let packed16 = _mm512_maddubs_epi16(nibbles, weights);
         // vpmovwb: truncate 32×i16 → 32×u8 directly into a __m256i.
         // No cross-lane permute needed (replaces packuswb + vpermq fixup).
         let result = _mm512_cvtepi16_epi8(packed16);
 
-        (result, mask)
+        (result, check)
     }
 }
 
@@ -920,6 +906,7 @@ unsafe fn decode_avx512_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len:
         let mut err_accum = 0u64;
 
         if byte_len >= 64 {
+            let mut flags = _mm512_setzero_si512();
             let delta_check = _mm512_broadcast_i32x4(decode_delta_check_128());
             let delta_rebase = _mm512_broadcast_i32x4(decode_delta_rebase_128());
             let one = _mm512_set1_epi8(1);
@@ -931,10 +918,10 @@ unsafe fn decode_avx512_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len:
                 let chunk0 = _mm512_loadu_si512(src.cast());
                 let chunk1 = _mm512_loadu_si512(src.add(64).cast());
 
-                let (decoded0, mask0) = decode_chunk_512(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
-                let (decoded1, mask1) = decode_chunk_512(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
+                let (decoded0, check0) = decode_chunk_512(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
+                let (decoded1, check1) = decode_chunk_512(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
 
-                err_accum |= mask0 | mask1;
+                flags = _mm512_or_si512(flags, _mm512_or_si512(check0, check1));
 
                 _mm256_storeu_si256(dst.cast(), decoded0);
                 _mm256_storeu_si256(dst.add(32).cast(), decoded1);
@@ -943,6 +930,7 @@ unsafe fn decode_avx512_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len:
                 dst = dst.add(64);
                 byte_len -= 64;
             }
+            err_accum = _mm512_movepi8_mask(flags);
         }
 
         // Tail: fall through to AVX2, then SSSE3.
@@ -995,10 +983,9 @@ pub unsafe fn decode_avx512(src: *const u8, dst: *mut u8, byte_len: usize) -> Re
 /// Check whether every byte in `input` is a valid hex ASCII character,
 /// using AVX-512BW SIMD.
 ///
-/// Reuses the Lemire `delta_check` validation: for each 64-byte chunk,
-/// computes `vm1 + shuffle(delta_check, hash_key)` and checks that
-/// `_mm512_movepi8_mask == 0` (all MSBs clear ⇒ all chars valid).
-/// Falls back to AVX2/SSSE3 for any remaining tail.
+/// Accumulate sign bits in a vector over pairs of 64-byte chunks, including
+/// any final single chunk before mask extraction. AVX2 and SSSE3 handle
+/// the remaining bytes.
 ///
 /// Accumulates validity across all chunks without early exit (constant-time).
 ///
@@ -1009,21 +996,30 @@ pub unsafe fn decode_avx512(src: *const u8, dst: *mut u8, byte_len: usize) -> Re
 unsafe fn check_avx512_impl(mut input: &[u8]) -> u64 {
     // SAFETY: all intrinsics below require AVX-512BW, guaranteed by #[target_feature].
     unsafe {
-        let delta_check = _mm512_broadcast_i32x4(decode_delta_check_128());
-        let one = _mm512_set1_epi8(1);
-        let mask_hi = _mm512_set1_epi8(0x0F);
-        let mut err_accum: u64 = 0;
+        let mut err_accum = 0u64;
+        if input.len() >= 64 {
+            let delta_check = _mm512_broadcast_i32x4(decode_delta_check_128());
+            let one = _mm512_set1_epi8(1);
+            let mask_hi = _mm512_set1_epi8(0x0F);
+            let check_chunk = |chunk| {
+                let vm1 = _mm512_sub_epi8(chunk, one);
+                let hash_key = _mm512_and_si512(_mm512_srli_epi16(vm1, 4), mask_hi);
+                _mm512_add_epi8(vm1, _mm512_shuffle_epi8(delta_check, hash_key))
+            };
 
-        while input.len() >= 64 {
-            let chunk = _mm512_loadu_si512(input.as_ptr().cast());
-
-            let vm1 = _mm512_sub_epi8(chunk, one);
-            let hash_key = _mm512_and_si512(_mm512_srli_epi16(vm1, 4), mask_hi);
-            let check = _mm512_add_epi8(vm1, _mm512_shuffle_epi8(delta_check, hash_key));
-
-            err_accum |= _mm512_movepi8_mask(check);
-
-            input = &input[64..];
+            let mut flags = _mm512_setzero_si512();
+            while input.len() >= 128 {
+                let a = check_chunk(_mm512_loadu_si512(input.as_ptr().cast()));
+                let b = check_chunk(_mm512_loadu_si512(input.as_ptr().add(64).cast()));
+                flags = _mm512_or_si512(flags, _mm512_or_si512(a, b));
+                input = &input[128..];
+            }
+            if input.len() >= 64 {
+                let check = check_chunk(_mm512_loadu_si512(input.as_ptr().cast()));
+                flags = _mm512_or_si512(flags, check);
+                input = &input[64..];
+            }
+            err_accum = _mm512_movepi8_mask(flags);
         }
 
         err_accum | u64::from(check_avx2_impl(input))

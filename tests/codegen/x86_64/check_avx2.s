@@ -1,74 +1,61 @@
 .intel_syntax noprefix
 check_avx2:
     xor             eax, eax
-    cmp             rsi, 32
-    jb              .LBB1
-    lea             rdx, [rsi - 32]
-    mov             r8, rdx
-    shr             r8, 5
-    je              .LBB3
-    inc             r8
-    and             r8, -2
-    xor             ecx, ecx
+    cmp             rsi, 64
+    jb              .LBB3
+    xor             eax, eax
     vpcmpeqd        ymm0, ymm0, ymm0
     vpbroadcastb    ymm1, byte ptr [rip + .LC0]
     vmovdqa         ymm2, ymmword ptr [rip + .LC1]
     .p2align        4
-.LBB14:
+.LBB2:
     vpaddb          ymm3, ymm0, ymmword ptr [rdi]
     vpsrlw          ymm4, ymm3, 4
     vpand           ymm4, ymm4, ymm1
     vpshufb         ymm4, ymm2, ymm4
     vpaddb          ymm3, ymm4, ymm3
-    vpmovmskb       r9d, ymm3
-    mov             r10d, ecx
-    or              r10d, r9d
-    vpaddb          ymm3, ymm0, ymmword ptr [rdi + 32]
-    vpsrlw          ymm4, ymm3, 4
-    vpand           ymm4, ymm4, ymm1
-    vpshufb         ymm4, ymm2, ymm4
-    vpaddb          ymm3, ymm4, ymm3
+    vpaddb          ymm4, ymm0, ymmword ptr [rdi + 32]
+    vpsrlw          ymm5, ymm4, 4
+    vpand           ymm5, ymm5, ymm1
+    vpshufb         ymm5, ymm2, ymm5
+    vpaddb          ymm4, ymm5, ymm4
+    vpor            ymm3, ymm4, ymm3
     vpmovmskb       ecx, ymm3
-    or              ecx, r10d
+    or              eax, ecx
     add             rsi, -64
     add             rdi, 64
-    add             r8, -2
-    jne             .LBB14
-    test            dl, 32
-    je              .LBB5
-    cmp             rsi, 15
-    ja              .LBB7
-.LBB8:
+    cmp             rsi, 63
+    ja              .LBB2
+.LBB3:
+    cmp             rsi, 31
+    ja              .LBB4
+    xor             ecx, ecx
+    cmp             rsi, 16
+    jae             .LBB6
+.LBB7:
     test            rsi, rsi
-    jne             .LBB9
-.LBB20:
-    or              eax, ecx
+    jne             .LBB8
+.LBB15:
+    or              ecx, eax
     sete            al
     vzeroupper
     ret
-.LBB1:
-    xor             ecx, ecx
-    cmp             rsi, 15
-    jbe             .LBB8
-    jmp             .LBB7
-.LBB3:
-    xor             ecx, ecx
-.LBB5:
+.LBB4:
     vpcmpeqd        ymm0, ymm0, ymm0
     vpaddb          ymm0, ymm0, ymmword ptr [rdi]
     vpsrlw          ymm1, ymm0, 4
     vpand           ymm1, ymm1, ymmword ptr [rip + .LC2]
-    mov             edx, ecx
     vmovdqa         ymm2, ymmword ptr [rip + .LC1]
     vpshufb         ymm1, ymm2, ymm1
     vpaddb          ymm0, ymm1, ymm0
     vpmovmskb       ecx, ymm0
-    or              ecx, edx
+    or              eax, ecx
     add             rsi, -32
     add             rdi, 32
-    cmp             rsi, 15
-    jbe             .LBB8
-.LBB7:
+    xor             ecx, ecx
+    cmp             rsi, 16
+    jb              .LBB7
+.LBB6:
     add             rsi, -16
     vpcmpeqd        xmm0, xmm0, xmm0
     vpaddb          xmm0, xmm0, xmmword ptr [rdi]
@@ -78,33 +65,33 @@ check_avx2:
     vmovq           xmm2, qword ptr [rip + .LC4]
     vpshufb         xmm1, xmm2, xmm1
     vpaddb          xmm0, xmm0, xmm1
-    vpmovmskb       eax, xmm0
+    vpmovmskb       ecx, xmm0
     test            rsi, rsi
-    je              .LBB20
-.LBB9:
+    je              .LBB15
+.LBB8:
     cmp             rsi, 7
-    jbe             .LBB10
+    jbe             .LBB9
     vmovq           xmm0, qword ptr [rdi + rsi - 8]
     vmovq           xmm1, qword ptr [rdi]
     vpunpcklqdq     xmm0, xmm1, xmm0
-    jmp             .LBB19
-.LBB10:
+    jmp             .LBB14
+.LBB9:
     cmp             rsi, 3
-    jbe             .LBB11
+    jbe             .LBB10
     vpbroadcastd    xmm0, dword ptr [rdi]
     vpbroadcastd    xmm1, dword ptr [rdi + rsi - 4]
-    jmp             .LBB18
-.LBB11:
+    jmp             .LBB13
+.LBB10:
     cmp             rsi, 1
-    jne             .LBB17
+    jne             .LBB12
     vpbroadcastb    xmm0, byte ptr [rdi]
-    jmp             .LBB19
-.LBB17:
+    jmp             .LBB14
+.LBB12:
     vpbroadcastw    xmm0, word ptr [rdi]
     vpbroadcastw    xmm1, word ptr [rdi + rsi - 2]
-.LBB18:
+.LBB13:
     vpblendd        xmm0, xmm0, xmm1, 12
-.LBB19:
+.LBB14:
     vpcmpeqd        xmm1, xmm1, xmm1
     vpaddb          xmm0, xmm0, xmm1
     vpsrlw          xmm1, xmm0, 4
@@ -113,8 +100,8 @@ check_avx2:
     vpshufb         xmm1, xmm2, xmm1
     vpaddb          xmm0, xmm0, xmm1
     vpmovmskb       edx, xmm0
-    or              eax, edx
-    or              eax, ecx
+    or              ecx, edx
+    or              ecx, eax
     sete            al
     vzeroupper
     ret

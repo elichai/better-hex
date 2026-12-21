@@ -14,8 +14,9 @@ The x86-64 files use Intel syntax.
 ## Reading a diff
 
 Start with [the AVX2 encoder](x86_64/encode_avx2.s). In the loop at
-`.LBB5`, a 32-byte load feeds two `vpshufb` lookups. The unpack and lane
-permutation instructions interleave the digits for two 32-byte stores.
+`.LBB5`, `vpermq` loads 32 bytes in qword order 0, 2, 1, 3. After two
+`vpshufb` lookups, the lane-local unpacks interleave the digits in order
+for two consecutive 32-byte stores.
 The loop subtracts 32 from the remaining length in `rdx` and repeats while
 more than 31 bytes remain. Follow the fallthrough to inspect the tail.
 

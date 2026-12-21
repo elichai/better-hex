@@ -7,21 +7,17 @@
 //!
 //! Each 16-byte input chunk is split into high and low nibbles, looked up
 //! through a hex LUT via `u8x16_swizzle`, and interleaved with
-//! `u8x16_shuffle` to produce 32 hex ASCII bytes. Any trailing bytes that
-//! don't fill a full 16-byte chunk are handled by the scalar backend.
+//! `u8x16_shuffle` to produce 32 hex ASCII bytes. All three kernels use
+//! bounded prefix and suffix loads for the final partial chunk.
 //!
 //! # Decoding algorithm
 //!
 //! Uses a branchless variant of the Mula–Langdale nibble-decode approach:
 //! two parallel paths (digit and alpha) produce candidate nibble values,
-//! merged via `u8x16_min`. Validation detects out-of-range nibbles via
-//! saturating addition; error bits are OR-accumulated across the whole
-//! input and the function returns [`InvalidEncoding`] (with no position) if
-//! anything tripped — the SIMD pass keeps decoding all chunks rather than
-//! short-circuiting on first failure. Scalar is only invoked on the
-//! trailing `byte_len % 16` bytes that don't fill a 16-byte chunk. Nibbles
-//! are packed by deinterleaving (shuffle to separate even/odd positions),
-//! then shifting and ORing.
+//! merged via `u8x16_min`. OR the nibble vectors before packing and test
+//! their upper four bits once at exit. This detects invalid bytes anywhere
+//! in the input without short-circuiting. Pack by deinterleaving even and
+//! odd positions, then shifting and ORing.
 //!
 //! # Validation (`check`)
 //!
@@ -30,7 +26,6 @@
 //! reduced once at exit with `u8x16_all_true`.
 
 use super::InvalidEncoding;
-use crate::backend::scalar;
 use core::arch::wasm32::*;
 
 #[inline(always)]
@@ -44,6 +39,33 @@ fn hex_lut(upper: bool) -> v128 {
     unsafe { v128_load(table.as_ptr().cast()) }
 }
 
+/// Repeat the first and last blocks of the tail in separate vectors.
+/// For the largest power of two `w <= n`, we have `n < 2*w`, so the blocks
+/// cover every input byte. Repeating bytes preserves the validity check.
+///
+/// # Safety
+///
+/// `src` must be readable for `n` bytes, with `1 <= n < 32`.
+#[inline(always)]
+unsafe fn load_ends(src: *const u8, n: usize) -> (v128, v128) {
+    debug_assert!((1..32).contains(&n));
+    // SAFETY: Both unaligned loads are within src[..n]. The last ends at src + n.
+    unsafe {
+        if n >= 16 {
+            (v128_load(src.cast()), v128_load(src.add(n - 16).cast()))
+        } else if n >= 8 {
+            (v128_load64_splat(src.cast()), v128_load64_splat(src.add(n - 8).cast()))
+        } else if n >= 4 {
+            (v128_load32_splat(src.cast()), v128_load32_splat(src.add(n - 4).cast()))
+        } else if n >= 2 {
+            (v128_load16_splat(src.cast()), v128_load16_splat(src.add(n - 2).cast()))
+        } else {
+            let byte = v128_load8_splat(src);
+            (byte, byte)
+        }
+    }
+}
+
 /// Encode `input` bytes as hex into `output`, using SIMD128 for 16-byte chunks.
 ///
 /// After return every element of `dst[..byte_len * 2]` is initialised
@@ -55,42 +77,60 @@ fn hex_lut(upper: bool) -> v128 {
 /// - `dst` must be [valid](core::ptr#safety) for writes of `byte_len * 2` bytes.
 /// - The `src[..byte_len]` and `dst[..byte_len * 2]` regions must not overlap.
 pub unsafe fn encode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize, upper: bool) {
-    if byte_len >= 16 {
-        let lut = hex_lut(upper);
-        let mask_lo = u8x16_splat(0x0F);
+    let lut = hex_lut(upper);
+    let mask_lo = u8x16_splat(0x0f);
+    let encode_chunk = |chunk| {
+        // Split each byte into high and low nibbles.
+        let lo_nibbles = v128_and(chunk, mask_lo);
+        let hi_nibbles = u8x16_shr(chunk, 4);
 
-        while byte_len >= 16 {
-            // SAFETY: `byte_len >= 16` so src read and dst write are in bounds.
-            unsafe {
-                let chunk = v128_load(src.cast());
+        // LUT lookup: nibble → ASCII hex character.
+        let lo_ascii = u8x16_swizzle(lut, lo_nibbles);
+        let hi_ascii = u8x16_swizzle(lut, hi_nibbles);
 
-                // Split each byte into high and low nibbles.
-                let lo_nibbles = v128_and(chunk, mask_lo);
-                let hi_nibbles = u8x16_shr(chunk, 4);
+        // Interleave: for each byte position k, output[2k] = hi_ascii[k],
+        // output[2k+1] = lo_ascii[k].
+        let out0 = u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(hi_ascii, lo_ascii);
+        let out1 = u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(hi_ascii, lo_ascii);
 
-                // LUT lookup: nibble → ASCII hex character.
-                let lo_ascii = u8x16_swizzle(lut, lo_nibbles);
-                let hi_ascii = u8x16_swizzle(lut, hi_nibbles);
+        (out0, out1)
+    };
 
-                // Interleave: for each byte position k, output[2k] = hi_ascii[k],
-                // output[2k+1] = lo_ascii[k].
-                let out0 = u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(hi_ascii, lo_ascii);
-                let out1 =
-                    u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(hi_ascii, lo_ascii);
+    while byte_len >= 16 {
+        // SAFETY: A full chunk has 16 readable bytes and 32 writable bytes.
+        unsafe {
+            let (out0, out1) = encode_chunk(v128_load(src.cast()));
+            v128_store(dst.cast(), out0);
+            v128_store(dst.add(16).cast(), out1);
 
-                v128_store(dst.cast(), out0);
-                v128_store(dst.add(16).cast(), out1);
-
-                src = src.add(16);
-                dst = dst.add(32);
-            }
-            byte_len -= 16;
+            src = src.add(16);
+            dst = dst.add(32);
         }
+        byte_len -= 16;
     }
 
-    // Tail: delegate remaining bytes to scalar.
-    // SAFETY: `src` valid for `byte_len` reads, `dst` valid for `byte_len * 2` writes.
-    unsafe { scalar::encode_inner(src, dst, byte_len, upper) };
+    if byte_len > 0 {
+        // SAFETY: 1..=15 bytes remain. Each 8-byte half contains a repeated
+        // block of w input bytes. Write 2*w bytes at each end of the output.
+        // The two stores agree where they overlap.
+        unsafe {
+            let (first, last) = load_ends(src, byte_len);
+            let (prefix, suffix) = encode_chunk(u64x2_shuffle::<0, 2>(first, last));
+            let end = dst.add(byte_len * 2);
+            if byte_len >= 8 {
+                v128_store(dst.cast(), prefix);
+                v128_store(end.sub(16).cast(), suffix);
+            } else if byte_len >= 4 {
+                v128_store64_lane::<0>(prefix, dst.cast());
+                v128_store64_lane::<0>(suffix, end.sub(8).cast());
+            } else if byte_len >= 2 {
+                v128_store32_lane::<0>(prefix, dst.cast());
+                v128_store32_lane::<0>(suffix, end.sub(4).cast());
+            } else {
+                v128_store16_lane::<0>(prefix, dst.cast());
+            }
+        }
+    }
 }
 
 /// Decode hex-encoded `input` into `output`, using SIMD128 for 32-byte chunks.
@@ -104,95 +144,69 @@ pub unsafe fn encode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize, 
 /// - `dst` must be [valid](core::ptr#safety) for writes of `byte_len` bytes.
 /// - The `src[..byte_len * 2]` and `dst[..byte_len]` regions must not overlap.
 pub unsafe fn decode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize) -> Result<(), InvalidEncoding> {
-    let mut err_accum: u16 = 0;
+    let mut acc_check = u8x16_splat(0);
+    let mut decode_chunk = |first, last| {
+        let nibbles0 = decode_nibbles(first);
+        let nibbles1 = decode_nibbles(last);
+        // An invalid nibble has a bit set above bit 3. OR preserves those
+        // bits even when a later iteration has a valid value in that lane.
+        acc_check = v128_or(acc_check, v128_or(nibbles0, nibbles1));
 
-    // WASM SIMD128: 16 output bytes per iteration (32 hex chars).
-    if byte_len >= 16 {
-        let c_c6 = u8x16_splat(0xC6);
-        let c_six = u8x16_splat(6);
-        let c_f0 = u8x16_splat(0xF0);
-        let c_df = u8x16_splat(0xDF);
-        let c_a = u8x16_splat(b'A');
-        let c_ten = u8x16_splat(10);
-        let c_validate = u8x16_splat(0x70);
-        let mut acc_check = u8x16_splat(0);
+        // Pack nibbles: deinterleave even (hi) and odd (lo) positions from the
+        // two 16-byte nibble vectors, then combine with shift + OR.
+        let hi = u8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(nibbles0, nibbles1);
+        let lo = u8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(nibbles0, nibbles1);
+        v128_or(u8x16_shl(hi, 4), lo)
+    };
 
-        while byte_len >= 16 {
-            // Load two 16-byte halves of the 32-byte hex input.
-            // SAFETY: `byte_len >= 16` so `src` is valid for 32 hex bytes and
-            // `dst` is valid for 16 output bytes.
-            let nib0 = unsafe { v128_load(src.cast()) };
-            let nib1 = unsafe { v128_load(src.add(16).cast()) };
-
-            let (nibbles0, check0) = decode_nibbles(nib0, c_c6, c_six, c_f0, c_df, c_a, c_ten, c_validate);
-            let (nibbles1, check1) = decode_nibbles(nib1, c_c6, c_six, c_f0, c_df, c_a, c_ten, c_validate);
-
-            acc_check = v128_or(acc_check, v128_or(check0, check1));
-
-            // Pack nibbles: deinterleave even (hi) and odd (lo) positions from the
-            // two 16-byte nibble vectors, then combine with shift + OR.
-            let hi = u8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(nibbles0, nibbles1);
-            let lo = u8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(nibbles0, nibbles1);
-            let packed = v128_or(u8x16_shl(hi, 4), lo);
-
-            // SAFETY: `byte_len >= 16`, so `dst` is valid for 16 writes here, and
-            // advancing `src` by 32 / `dst` by 16 keeps both in bounds for the
-            // remaining `byte_len - 16` iterations (caller's contract).
-            unsafe {
-                v128_store(dst.cast(), packed);
-                src = src.add(32);
-                dst = dst.add(16);
-            }
-            byte_len -= 16;
+    while byte_len >= 16 {
+        // SAFETY: A full chunk has 32 readable bytes and 16 writable bytes.
+        unsafe {
+            let packed = decode_chunk(v128_load(src.cast()), v128_load(src.add(16).cast()));
+            v128_store(dst.cast(), packed);
+            src = src.add(32);
+            dst = dst.add(16);
         }
-
-        // `u8x16_bitmask` extracts the MSB of each accumulated check lane.
-        err_accum = u8x16_bitmask(acc_check);
+        byte_len -= 16;
     }
 
-    // Tail: delegate remaining bytes to scalar.
     if byte_len > 0 {
-        // SAFETY: same pointer validity as above.
-        err_accum |= u16::from(unsafe { scalar::decode_inner(src, dst, byte_len) });
+        // SAFETY: 2..=30 characters remain. Both block widths and offsets
+        // are even, so each block starts on a hex pair. Their decoded bytes
+        // start at offsets 0 and 8 in packed. Store w/2 bytes at each end.
+        unsafe {
+            let (first, last) = load_ends(src, 2 * byte_len);
+            let packed = decode_chunk(first, last);
+            let end = dst.add(byte_len);
+            if byte_len >= 8 {
+                v128_store64_lane::<0>(packed, dst.cast());
+                v128_store64_lane::<1>(packed, end.sub(8).cast());
+            } else if byte_len >= 4 {
+                v128_store32_lane::<0>(packed, dst.cast());
+                v128_store32_lane::<2>(packed, end.sub(4).cast());
+            } else if byte_len >= 2 {
+                v128_store16_lane::<0>(packed, dst.cast());
+                v128_store16_lane::<4>(packed, end.sub(2).cast());
+            } else {
+                v128_store8_lane::<0>(packed, dst);
+            }
+        }
     }
 
-    if err_accum != 0 {
+    if v128_any_true(v128_and(acc_check, u8x16_splat(0xF0))) {
         return Err(InvalidEncoding);
     }
-
     Ok(())
 }
 
-/// Decode 16 hex-ASCII bytes in `v` into nibble values, returning `(nibbles, check)`
-/// where each lane of `check` has its MSB set iff the corresponding input byte was invalid.
+/// Map hex characters to 0..=15 and all other bytes to values >= 16.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn decode_nibbles(
-    v: v128,
-    c_c6: v128,
-    c_six: v128,
-    c_f0: v128,
-    c_df: v128,
-    c_a: v128,
-    c_ten: v128,
-    c_validate: v128,
-) -> (v128, v128) {
-    // Digit path: '0'..'9' → 0..9
-    let digit = u8x16_sub(u8x16_sub_sat(u8x16_add(v, c_c6), c_six), c_f0);
-
-    // Alpha path: 'A'..'F' / 'a'..'f' → 10..15
-    let upper = v128_and(v, c_df);
-    let alpha = u8x16_add_sat(u8x16_sub(upper, c_a), c_ten);
-
-    // Merge: valid nibbles are 0..15; pick the smaller of the two paths.
-    let nibbles = u8x16_min(digit, alpha);
-
-    // Validate: any nibble > 15 means the byte was not valid hex.
-    // Adding 0x70 (112 = 128 - 16) keeps 0..=15 ≤ 127 (MSB clear) and pushes
-    // anything ≥ 16 to ≥ 128 (MSB set).
-    let check = u8x16_add_sat(nibbles, c_validate);
-
-    (nibbles, check)
+fn decode_nibbles(v: v128) -> v128 {
+    let shifted = u8x16_add(v, u8x16_splat(0xC6));
+    let digit = u8x16_sub(u8x16_sub_sat(shifted, u8x16_splat(6)), u8x16_splat(0xF0));
+    let upper = v128_and(v, u8x16_splat(0xDF));
+    let alpha = u8x16_add_sat(u8x16_sub(upper, u8x16_splat(b'A')), u8x16_splat(10));
+    u8x16_min(digit, alpha)
 }
 
 /// Check if every byte in `input` is a valid hex ASCII character, using SIMD128
@@ -201,32 +215,31 @@ fn decode_nibbles(
 /// Processes all chunks without short-circuiting (constant-time).
 /// Returns `true` iff all bytes are in `[0-9a-fA-F]`.
 pub fn check(mut input: &[u8]) -> bool {
-    let mut err: u8 = 0;
+    let c_0 = u8x16_splat(b'0');
+    let c_9 = u8x16_splat(9);
+    let c_20 = u8x16_splat(0x20);
+    let c_a = u8x16_splat(b'a');
+    let c_5 = u8x16_splat(5);
+    let mut acc_valid = u8x16_splat(0xFF);
 
-    if input.len() >= 16 {
-        let c_0 = u8x16_splat(b'0');
-        let c_9 = u8x16_splat(9);
-        let c_20 = u8x16_splat(0x20);
-        let c_a = u8x16_splat(b'a');
-        let c_5 = u8x16_splat(5);
-        let mut acc_valid = u8x16_splat(0xFF);
+    let mut check_chunk = |v| {
+        let is_digit = u8x16_le(u8x16_sub(v, c_0), c_9);
+        let is_letter = u8x16_le(u8x16_sub(v128_or(v, c_20), c_a), c_5);
+        let is_hex = v128_or(is_digit, is_letter);
+        acc_valid = v128_and(acc_valid, is_hex);
+    };
 
-        while input.len() >= 16 {
-            // SAFETY: `input.len() >= 16` so the pointer is valid for 16 reads.
-            let v = unsafe { v128_load(input.as_ptr().cast()) };
-
-            let is_digit = u8x16_le(u8x16_sub(v, c_0), c_9);
-            let is_letter = u8x16_le(u8x16_sub(v128_or(v, c_20), c_a), c_5);
-            let is_hex = v128_or(is_digit, is_letter);
-            acc_valid = v128_and(acc_valid, is_hex);
-
-            input = &input[16..];
-        }
-
-        err = u8::from(!u8x16_all_true(acc_valid));
+    while input.len() >= 16 {
+        // SAFETY: At least 16 readable bytes remain.
+        check_chunk(unsafe { v128_load(input.as_ptr().cast()) });
+        input = &input[16..];
     }
-
-    (err | scalar::check_inner(input)) == 0
+    if !input.is_empty() {
+        // SAFETY: The remaining slice has 1..=15 bytes. Each block fits in 8 bytes.
+        let (first, last) = unsafe { load_ends(input.as_ptr(), input.len()) };
+        check_chunk(u64x2_shuffle::<0, 2>(first, last));
+    }
+    u8x16_all_true(acc_valid)
 }
 
 #[cfg(test)]
