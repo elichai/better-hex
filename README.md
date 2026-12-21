@@ -171,6 +171,17 @@ cargo bench --bench compare --features _bench_base16ct,_bench_const_hex,_bench_f
 
 </details>
 
+### Benchmarking a pull request
+
+By default, PRs run each benchmark case once as a smoke test. Add the
+`benchmark` label to time all five CI suites on x86-64 and AArch64. Each job
+measures the base commit and the PR merge commit on the same runner. The bot
+posts a comparison and a link to the raw results when all suites pass.
+
+This is a one-time request. Pushing a commit or removing the label before
+the report is ready suppresses the comment. Remove and reapply the label
+to measure a new revision. Only pushes to main update the benchmark dashboard.
+
 ## Testing
 
 ### Fuzzing

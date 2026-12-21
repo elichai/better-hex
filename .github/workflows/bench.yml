@@ -2,21 +2,24 @@
 # For a security-sensitive crate, consider pinning to full commit SHAs and
 # using Dependabot or Renovate to keep them up to date.
 name: Benchmarks
+run-name: >-
+  ${{ github.event.action == 'labeled' && github.event.label.name == 'benchmark'
+      && format('Benchmark PR #{0} against {1}', github.event.number, github.event.pull_request.base.sha)
+      || '' }}
 
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # PR benchmarks: read-only, no publishing. Ensures benchmarks compile
-  # and runs them, but does not store results or comment.
   benchmark-pr:
     name: Performance check (PR, ${{ matrix.arch }})
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled'
     runs-on: ${{ matrix.runs-on }}
     permissions:
       contents: read
@@ -39,52 +42,38 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
+          shared-key: benchmark-push
           save-if: false
 
-      - name: Run benchmarks
-        # Reduced criterion sample-size / measurement-time vs defaults
-        # (100 samples, 5 s measurement, 3 s warmup -> ~8 s per bench).
-        # 10 samples / 2 s / 1 s drops each bench to ~3 s; noise stays
-        # within the 115% alert threshold used downstream.
-        run: |
-          cargo bench --locked --features _bench_internals,serde \
-            --bench encode --bench decode --bench check \
-            --bench display --bench traits \
-            -- --output-format bencher \
-            --warm-up-time 1 --measurement-time 2 --sample-size 10 --noplot \
-            | tee bench_output.txt
+      # Run every case once. Adding the benchmark label requests a separate timed run.
+      - name: Test benchmark cases
+        run: >-
+          cargo bench --locked --features _bench_internals,serde
+          --bench encode --bench decode --bench check
+          --bench display --bench traits -- --test
 
-  # Push benchmarks: write permissions for storing results and commenting.
-  # Only runs on trusted code (merged to main).
-  #
-  # x86_64 history lives at `dev/bench/` (legacy path, dashboard URL
-  # already linked from the gh-pages root redirect). aarch64 history
-  # lives at `dev/bench/aarch64/`. Each arch has its own `data.js` and
-  # `index.html`, so the regression-alert threshold compares like-for-like.
   benchmark-push:
-    name: Performance check (push, ${{ matrix.arch }})
-    if: github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.runs-on }}
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'benchmark')
+    name: Performance check (${{ matrix.platform.arch }}, ${{ matrix.suite }})
+    runs-on: ${{ matrix.platform.os }}
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     strategy:
       fail-fast: false
-      # Serialize the gh-pages writes — both jobs push to the same branch,
-      # so running them in parallel races on `git push` to `gh-pages`.
-      max-parallel: 1
       matrix:
-        include:
-          - arch: x86_64
-            runs-on: ubuntu-latest
-            bench_dir: dev/bench
-            bench_name: better-hex Benchmarks (x86_64)
-          - arch: aarch64
-            runs-on: ubuntu-24.04-arm
-            bench_dir: dev/bench/aarch64
-            bench_name: better-hex Benchmarks (aarch64)
+        platform:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+        # Keep all implementations and sizes of each suite on the same CPU.
+        suite: [check, decode, display, encode, traits]
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # Include the base parent of the PR merge commit.
+          fetch-depth: 2
 
       - name: Install Rust 1.97.0
         uses: dtolnay/rust-toolchain@1.97.0
@@ -92,25 +81,77 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          save-if: true
+          # All suites share dependencies. Save once per architecture.
+          save-if: ${{ github.event_name == 'push' && matrix.suite == 'check' }}
 
       - name: Run benchmarks
-        # Reduced criterion sample-size / measurement-time vs defaults
-        # (100 samples, 5 s measurement, 3 s warmup -> ~8 s per bench).
-        # 10 samples / 2 s / 1 s drops each bench to ~3 s; noise stays
-        # within the 115% alert threshold used downstream.
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          cargo bench --locked --features _bench_internals,serde \
-            --bench encode --bench decode --bench check \
-            --bench display --bench traits \
-            -- --output-format bencher \
-            --warm-up-time 1 --measurement-time 2 --sample-size 10 --noplot \
-            | tee bench_output.txt
+          measure() {
+            # Use separate Criterion directories to avoid stale baselines
+            # splitting bencher output lines.
+            CRITERION_HOME="$RUNNER_TEMP/criterion-$1" \
+              cargo bench --locked --features _bench_internals,serde \
+              --bench "$SUITE" -- --output-format bencher \
+              --warm-up-time 1 --measurement-time 2 --sample-size 10 --noplot \
+              | tee "$GITHUB_WORKSPACE/$1"
+            grep -q '^test .* [.][.][.] bench:' "$GITHUB_WORKSPACE/$1"
+          }
+
+          # Compare on the same machine, with independent build directories.
+          if [[ -n "$BASE_SHA" ]]; then
+            git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+            (cd "$RUNNER_TEMP/base" && measure "base-$SUITE.txt")
+          fi
+          measure "$SUITE.txt"
+
+      - name: Upload benchmark result
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-${{ matrix.platform.arch }}-${{ matrix.suite }}
+          path: |
+            ${{ matrix.suite }}.txt
+            base-${{ matrix.suite }}.txt
+          if-no-files-found: error
+
+  # Serialize only the gh-pages writes. A failed suite on one architecture
+  # should not block publishing a complete set of results for the other.
+  publish:
+    name: Publish benchmarks (${{ matrix.arch }})
+    needs: benchmark-push
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - arch: x86_64
+            bench_dir: dev/bench
+          - arch: aarch64
+            bench_dir: dev/bench/aarch64
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bench-${{ matrix.arch }}-*
+          path: results
+          merge-multiple: true
+
+      - name: Require all five suites in Cargo order
+        run: cat results/{check,decode,display,encode,traits}.txt > bench_output.txt
 
       - name: Store benchmark result
         uses: benchmark-action/github-action-benchmark@v1
         with:
-          name: ${{ matrix.bench_name }}
+          name: better-hex Benchmarks (${{ matrix.arch }})
           tool: cargo
           output-file-path: bench_output.txt
           auto-push: true
