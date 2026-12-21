@@ -42,7 +42,7 @@ pub fn encode_to_slice_upper(input: impl AsRef<[u8]>, output: &mut [u8]) -> Resu
 /// # Examples
 ///
 /// ```rust
-/// let s: String = better_hex::encode(&[0xde, 0xad]).unwrap();
+/// let s: better_hex::HexStr<2> = better_hex::encode(&[0xde, 0xad]).unwrap();
 /// assert_eq!(s, "dead");
 /// ```
 pub fn encode<T: HexTarget>(input: impl AsRef<[u8]>) -> Result<T, T::Error> {
@@ -56,7 +56,7 @@ pub fn encode<T: HexTarget>(input: impl AsRef<[u8]>) -> Result<T, T::Error> {
 /// # Examples
 ///
 /// ```rust
-/// let s: String = better_hex::encode_upper(&[0xde, 0xad]).unwrap();
+/// let s: better_hex::HexStr<2> = better_hex::encode_upper(&[0xde, 0xad]).unwrap();
 /// assert_eq!(s, "DEAD");
 /// ```
 pub fn encode_upper<T: HexTarget>(input: impl AsRef<[u8]>) -> Result<T, T::Error> {

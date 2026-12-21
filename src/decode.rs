@@ -24,7 +24,8 @@ use core::mem::MaybeUninit;
 /// # Examples
 ///
 /// ```rust
-/// // Decode to Vec<u8>
+/// // Decode to Vec<u8> with the alloc feature
+/// # #[cfg(feature = "alloc")]
 /// let bytes: Vec<u8> = better_hex::decode("deadbeef").unwrap();
 ///
 /// // Decode to fixed-size array
