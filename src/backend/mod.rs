@@ -46,24 +46,24 @@ pub struct InvalidEncoding;
 /// `#[target_feature]`. Safety: [`platform::detect()`] only returns an x86
 /// variant after confirming the CPU supports the required feature set.
 ///
-/// Group x86 variants that share a kernel with `|`, as in a match arm.
+/// List the x86 variants last, grouping those that share a kernel with `|`.
 macro_rules! dispatch {
     (
-        scalar: $scalar:expr,
-        neon: $neon:expr,
-        x86: { $( $($tier:ident)|+ => $kernel:expr, )+ },
-        wasm: $wasm:expr $(,)?
+        Scalar => $scalar:expr,
+        Neon => $neon:expr,
+        Wasm => $wasm:expr,
+        $( $($tier:ident)|+ => $kernel:expr, )+
     ) => {
         match platform::detect() {
             Platform::Scalar => $scalar,
             #[cfg(all(not(feature = "disable-simd"), target_arch = "aarch64", target_feature = "neon"))]
             Platform::Neon => $neon,
+            #[cfg(all(not(feature = "disable-simd"), target_arch = "wasm32", target_feature = "simd128"))]
+            Platform::Wasm => $wasm,
             $(
                 #[cfg(all(not(feature = "disable-simd"), any(target_arch = "x86", target_arch = "x86_64")))]
                 $(Platform::$tier)|+ => $kernel,
             )+
-            #[cfg(all(not(feature = "disable-simd"), target_arch = "wasm32", target_feature = "simd128"))]
-            Platform::Wasm => $wasm,
         }
     };
 }
@@ -89,16 +89,14 @@ pub fn encode(input: &[u8], output: &mut [MaybeUninit<u8>], upper: bool) -> Resu
     // The length check above guarantees `dst` is writable for `byte_len * 2`
     // bytes. CPU feature requirements are satisfied by `platform::detect()`
     // only returning a variant after confirming support.
-    dispatch!(
-        scalar: unsafe { scalar::encode(src, dst, byte_len, upper) },
-        neon: unsafe { neon::encode(src, dst, byte_len, upper) },
-        x86: {
-            Ssse3 => unsafe { x86::encode_ssse3(src, dst, byte_len, upper) },
-            Avx2 | Avx512bw => unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
-            Avx512vbmi => unsafe { x86::encode_avx512(src, dst, byte_len, upper) },
-        },
-        wasm: unsafe { wasm::encode(src, dst, byte_len, upper) },
-    );
+    dispatch! {
+        Scalar => unsafe { scalar::encode(src, dst, byte_len, upper) },
+        Neon => unsafe { neon::encode(src, dst, byte_len, upper) },
+        Wasm => unsafe { wasm::encode(src, dst, byte_len, upper) },
+        Ssse3 => unsafe { x86::encode_ssse3(src, dst, byte_len, upper) },
+        Avx2 | Avx512bw => unsafe { x86::encode_avx2(src, dst, byte_len, upper) },
+        Avx512vbmi => unsafe { x86::encode_avx512(src, dst, byte_len, upper) },
+    }
     Ok(())
 }
 
@@ -132,16 +130,14 @@ pub(crate) unsafe fn decode_no_length_check(
     // `byte_len * 2` bytes and dst writable for `byte_len`. CPU feature
     // requirements are satisfied by `platform::detect()` only returning a
     // variant after confirming support.
-    dispatch!(
-        scalar: unsafe { scalar::decode(src, dst, byte_len) },
-        neon: unsafe { neon::decode(src, dst, byte_len) },
-        x86: {
-            Ssse3 => unsafe { x86::decode_ssse3(src, dst, byte_len) },
-            Avx2 => unsafe { x86::decode_avx2(src, dst, byte_len) },
-            Avx512bw | Avx512vbmi => unsafe { x86::decode_avx512(src, dst, byte_len) },
-        },
-        wasm: unsafe { wasm::decode(src, dst, byte_len) },
-    )
+    dispatch! {
+        Scalar => unsafe { scalar::decode(src, dst, byte_len) },
+        Neon => unsafe { neon::decode(src, dst, byte_len) },
+        Wasm => unsafe { wasm::decode(src, dst, byte_len) },
+        Ssse3 => unsafe { x86::decode_ssse3(src, dst, byte_len) },
+        Avx2 => unsafe { x86::decode_avx2(src, dst, byte_len) },
+        Avx512bw | Avx512vbmi => unsafe { x86::decode_avx512(src, dst, byte_len) },
+    }
 }
 
 /// Decode hex `input` into `output`.
@@ -162,16 +158,14 @@ pub fn decode(input: &[u8], output: &mut [MaybeUninit<u8>]) -> Result<(), Error>
 /// Check if every byte in `input` is a valid hex ASCII character.
 #[inline]
 pub fn check(input: &[u8]) -> bool {
-    dispatch!(
-        scalar: scalar::check(input),
-        neon: neon::check(input),
-        x86: {
-            Ssse3 => unsafe { x86::check_ssse3(input) },
-            Avx2 => unsafe { x86::check_avx2(input) },
-            Avx512bw | Avx512vbmi => unsafe { x86::check_avx512(input) },
-        },
-        wasm: wasm::check(input),
-    )
+    dispatch! {
+        Scalar => scalar::check(input),
+        Neon => neon::check(input),
+        Wasm => wasm::check(input),
+        Ssse3 => unsafe { x86::check_ssse3(input) },
+        Avx2 => unsafe { x86::check_avx2(input) },
+        Avx512bw | Avx512vbmi => unsafe { x86::check_avx512(input) },
+    }
 }
 
 #[cfg(test)]
