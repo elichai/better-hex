@@ -52,8 +52,8 @@
 //!
 //! Reuses the Lemire `delta_check` validation table from the decode path:
 //! for each chunk, compute the check value and verify `pmovmskb == 0`
-//! (all MSBs clear means all chars valid). Falls back to lower tiers and
-//! scalar for the tail.
+//! (all MSBs clear means all chars valid). The final 1–15 bytes use
+//! bounded loads from the start and end of the remainder.
 
 #[cfg(target_arch = "x86")]
 use core::arch::x86::*;
@@ -61,7 +61,6 @@ use core::arch::x86::*;
 use core::arch::x86_64::*;
 
 use super::InvalidEncoding;
-use crate::backend::scalar;
 
 #[inline(always)]
 unsafe fn hex_lut(upper: bool) -> __m128i {
@@ -74,10 +73,40 @@ unsafe fn hex_lut(upper: bool) -> __m128i {
     unsafe { _mm_loadu_si128(table.as_ptr().cast()) }
 }
 
+/// Repeat the first and last `w` bytes of the tail in separate 64-bit halves.
+/// Choose the largest power of two `w <= n`. Then `n < 2*w`, so the two loads
+/// cover the whole tail. Repeating real bytes preserves the validity check.
+///
+/// # Safety
+///
+/// Requires SSSE3 and a readable `src[..n]` with `1 <= n <= 15`.
+#[inline(always)]
+unsafe fn load_ends(src: *const u8, n: usize) -> __m128i {
+    debug_assert!((1..16).contains(&n));
+    // SAFETY: each block has width <= n and the second ends exactly at src + n.
+    unsafe {
+        if n >= 8 {
+            let a = _mm_loadl_epi64(src.cast());
+            let b = _mm_loadl_epi64(src.add(n - 8).cast());
+            _mm_unpacklo_epi64(a, b)
+        } else if n >= 4 {
+            let a = _mm_set1_epi32(src.cast::<i32>().read_unaligned());
+            let b = _mm_set1_epi32(src.add(n - 4).cast::<i32>().read_unaligned());
+            _mm_unpacklo_epi64(a, b)
+        } else if n >= 2 {
+            let a = _mm_set1_epi16(src.cast::<i16>().read_unaligned());
+            let b = _mm_set1_epi16(src.add(n - 2).cast::<i16>().read_unaligned());
+            _mm_unpacklo_epi64(a, b)
+        } else {
+            _mm_set1_epi8(src.read() as i8)
+        }
+    }
+}
+
 /// Hex-encode `input` into `output` using SSSE3 `pshufb` for the hot loop.
 ///
-/// Processes 16 input bytes (→ 32 hex chars) per iteration, then delegates
-/// any remaining tail bytes to the scalar backend.
+/// Processes 16 input bytes (→ 32 hex chars) per iteration, using a final
+/// pair of bounded loads for any remaining bytes.
 ///
 /// # Safety
 ///
@@ -90,38 +119,43 @@ unsafe fn encode_ssse3_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len:
     // SAFETY: all intrinsics below require SSSE3, guaranteed by #[target_feature].
     // Pointer arithmetic stays within the bounds guaranteed by the caller.
     unsafe {
-        if byte_len >= 16 {
-            let lut = hex_lut(upper);
-            let mask_lo = _mm_set1_epi8(0x0F);
+        let lut = hex_lut(upper);
+        let mask_lo = _mm_set1_epi8(0x0F);
+        let encode_chunk = |chunk| {
+            let lo = _mm_shuffle_epi8(lut, _mm_and_si128(chunk, mask_lo));
+            let hi = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo));
+            // Interleave each pair with the high nibble first.
+            (_mm_unpacklo_epi8(hi, lo), _mm_unpackhi_epi8(hi, lo))
+        };
 
-            while byte_len >= 16 {
-                let chunk = _mm_loadu_si128(src.cast());
+        while byte_len >= 16 {
+            let (out0, out1) = encode_chunk(_mm_loadu_si128(src.cast()));
+            _mm_storeu_si128(dst.cast(), out0);
+            _mm_storeu_si128(dst.add(16).cast(), out1);
 
-                // Split nibbles.
-                let lo = _mm_and_si128(chunk, mask_lo);
-                let hi = _mm_and_si128(_mm_srli_epi16(chunk, 4), mask_lo);
-
-                // LUT lookup: convert nibbles to hex ASCII.
-                let hex_lo = _mm_shuffle_epi8(lut, lo);
-                let hex_hi = _mm_shuffle_epi8(lut, hi);
-
-                // Interleave: high nibble char first, then low nibble char.
-                let out0 = _mm_unpacklo_epi8(hex_hi, hex_lo);
-                let out1 = _mm_unpackhi_epi8(hex_hi, hex_lo);
-
-                // Store 32 bytes (two __m128i).
-                _mm_storeu_si128(dst.cast(), out0);
-                _mm_storeu_si128(dst.add(16).cast(), out1);
-
-                src = src.add(16);
-                dst = dst.add(32);
-                byte_len -= 16;
-            }
+            src = src.add(16);
+            dst = dst.add(32);
+            byte_len -= 16;
         }
 
-        // Scalar tail.
+        // Each half covers w input bytes, where w is the largest power
+        // of two <= byte_len. Write 2*w bytes at either end of the output.
+        // Both stores encode the same bytes wherever they overlap.
         if byte_len > 0 {
-            scalar::encode_inner(src, dst, byte_len, upper);
+            let (a, b) = encode_chunk(load_ends(src, byte_len));
+            let end = dst.add(2 * byte_len);
+            if byte_len >= 8 {
+                _mm_storeu_si128(dst.cast(), a);
+                _mm_storeu_si128(end.sub(16).cast(), b);
+            } else if byte_len >= 4 {
+                _mm_storel_epi64(dst.cast(), a);
+                _mm_storel_epi64(end.sub(8).cast(), b);
+            } else if byte_len >= 2 {
+                _mm_storeu_si32(dst, a);
+                _mm_storeu_si32(end.sub(4), b);
+            } else {
+                _mm_storeu_si16(dst, a);
+            }
         }
     }
 }
@@ -139,8 +173,7 @@ pub unsafe fn encode_ssse3(src: *const u8, dst: *mut u8, byte_len: usize, upper:
 /// Hex-encode `input` into `output` using AVX2 for the hot loop.
 ///
 /// Processes 32 input bytes (→ 64 hex chars) per iteration, then falls
-/// through to [`encode_ssse3_inner`] for the 16–31 byte middle range, and finally
-/// to scalar for the sub-16-byte tail.
+/// through to [`encode_ssse3_inner`] for the remaining 1–31 bytes.
 ///
 /// ## Cross-lane fixup
 ///
@@ -195,7 +228,7 @@ unsafe fn encode_avx2_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: 
             }
         }
 
-        // Tail: fall through to SSSE3 for any remaining 16+ bytes, then scalar.
+        // Tail: fall through to SSSE3 for the remaining 1–31 bytes.
         if byte_len > 0 {
             encode_ssse3_inner(src, dst, byte_len, upper);
         }
@@ -337,7 +370,7 @@ unsafe fn decode_chunk_128(
 /// Hex-decode `input` into `output` using SSSE3.
 ///
 /// Processes 32 hex chars (two `__m128i` loads → 16 output bytes) per
-/// iteration, plus an 8-byte single-chunk tail before falling back to scalar.
+/// iteration, then handles 8 output bytes at a time and a final 1–7 bytes.
 /// Accumulates error bits across all chunks without branching on validity
 /// (constant-time), then returns an error if any invalid byte was detected.
 ///
@@ -353,49 +386,65 @@ unsafe fn decode_ssse3_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len: 
     unsafe {
         let mut err_accum = 0u32;
 
+        let delta_check = decode_delta_check_128();
+        let delta_rebase = decode_delta_rebase_128();
+        let one = _mm_set1_epi8(1);
+        let mask_hi = _mm_set1_epi8(0x0F);
+        let weights = _mm_set1_epi16(0x0110);
+
+        // SSSE3: 16 output bytes per iteration (32 hex chars).
+        while byte_len >= 16 {
+            let chunk0 = _mm_loadu_si128(src.cast());
+            let chunk1 = _mm_loadu_si128(src.add(16).cast());
+
+            let (packed16_0, check0) = decode_chunk_128(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
+            let (packed16_1, check1) = decode_chunk_128(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
+
+            let combined_check = _mm_or_si128(check0, check1);
+            err_accum |= _mm_movemask_epi8(combined_check) as u32;
+
+            // Pack both 8-byte halves in one `packuswb` and store 16 bytes directly.
+            let packed = _mm_packus_epi16(packed16_0, packed16_1);
+            _mm_storeu_si128(dst.cast(), packed);
+
+            src = src.add(32);
+            dst = dst.add(16);
+            byte_len -= 16;
+        }
+
+        // Remaining 8–15 output bytes: decode 8 bytes (16 hex chars) in one chunk.
         if byte_len >= 8 {
-            let delta_check = decode_delta_check_128();
-            let delta_rebase = decode_delta_rebase_128();
-            let one = _mm_set1_epi8(1);
-            let mask_hi = _mm_set1_epi8(0x0F);
-            let weights = _mm_set1_epi16(0x0110);
+            let chunk = _mm_loadu_si128(src.cast());
+            let (packed16, check) = decode_chunk_128(chunk, delta_check, delta_rebase, one, mask_hi, weights);
+            err_accum |= _mm_movemask_epi8(check) as u32;
+            let packed = _mm_packus_epi16(packed16, packed16);
+            _mm_storel_epi64(dst.cast(), packed);
 
-            // SSSE3: 16 output bytes per iteration (32 hex chars).
-            while byte_len >= 16 {
-                let chunk0 = _mm_loadu_si128(src.cast());
-                let chunk1 = _mm_loadu_si128(src.add(16).cast());
-
-                let (packed16_0, check0) = decode_chunk_128(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
-                let (packed16_1, check1) = decode_chunk_128(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
-
-                let combined_check = _mm_or_si128(check0, check1);
-                err_accum |= _mm_movemask_epi8(combined_check) as u32;
-
-                // Pack both 8-byte halves in one `packuswb` and store 16 bytes directly.
-                let packed = _mm_packus_epi16(packed16_0, packed16_1);
-                _mm_storeu_si128(dst.cast(), packed);
-
-                src = src.add(32);
-                dst = dst.add(16);
-                byte_len -= 16;
-            }
-
-            // Remaining 8–15 output bytes: decode 8 bytes (16 hex chars) in one chunk.
-            if byte_len >= 8 {
-                let chunk = _mm_loadu_si128(src.cast());
-                let (packed16, check) = decode_chunk_128(chunk, delta_check, delta_rebase, one, mask_hi, weights);
-                err_accum |= _mm_movemask_epi8(check) as u32;
-                let packed = _mm_packus_epi16(packed16, packed16);
-                _mm_storel_epi64(dst.cast(), packed);
-
-                src = src.add(16);
-                dst = dst.add(8);
-                byte_len -= 8;
-            }
+            src = src.add(16);
+            dst = dst.add(8);
+            byte_len -= 8;
         }
 
         if byte_len > 0 {
-            err_accum |= u32::from(scalar::decode_inner(src, dst, byte_len));
+            // The remaining input has 2..=14 characters. Each half of
+            // the vector begins at a pair boundary. Check all lanes,
+            // including repeats, and store only the actual output bytes.
+            let chunk = load_ends(src, 2 * byte_len);
+            let (words, check) = decode_chunk_128(chunk, delta_check, delta_rebase, one, mask_hi, weights);
+            err_accum |= _mm_movemask_epi8(check) as u32;
+            let packed = _mm_packus_epi16(words, words);
+            // Each 64-bit half yields four bytes. Store only w/2 at each
+            // end of the output. Overlapping pairs decode identically.
+            let suffix = _mm_srli_si128::<4>(packed);
+            if byte_len >= 4 {
+                _mm_storeu_si32(dst, packed);
+                _mm_storeu_si32(dst.add(byte_len - 4), suffix);
+            } else if byte_len >= 2 {
+                _mm_storeu_si16(dst, packed);
+                _mm_storeu_si16(dst.add(byte_len - 2), suffix);
+            } else {
+                dst.write(_mm_cvtsi128_si32(packed) as u8);
+            }
         }
 
         err_accum
@@ -531,7 +580,7 @@ unsafe fn decode_avx2_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
             }
         }
 
-        // Tail: fall through to SSSE3, then scalar.
+        // Tail: fall through to SSSE3.
         if byte_len > 0 {
             err_accum |= decode_ssse3_impl(src, dst, byte_len);
         }
@@ -584,7 +633,7 @@ pub unsafe fn decode_avx2(src: *const u8, dst: *mut u8, byte_len: usize) -> Resu
 /// Reuses the Lemire `delta_check` validation from the decode path: for
 /// each 16-byte chunk, computes `vm1 + shuffle(delta_check, hash_key)` and
 /// checks that `pmovmskb == 0` (all MSBs clear ⇒ all chars valid).
-/// Falls back to scalar for the sub-16-byte tail.
+/// Uses bounded prefix and suffix loads for the sub-16-byte tail.
 ///
 /// Accumulates validity across all chunks without early exit (constant-time).
 ///
@@ -600,19 +649,21 @@ unsafe fn check_ssse3_impl(mut input: &[u8]) -> u32 {
         let mask_hi = _mm_set1_epi8(0x0F);
         let mut err_accum: u32 = 0;
 
-        while input.len() >= 16 {
-            let chunk = _mm_loadu_si128(input.as_ptr().cast());
-
+        let invalid_mask = |chunk| {
             let vm1 = _mm_sub_epi8(chunk, one);
             let hash_key = _mm_and_si128(_mm_srli_epi16(vm1, 4), mask_hi);
             let check = _mm_add_epi8(vm1, _mm_shuffle_epi8(delta_check, hash_key));
+            _mm_movemask_epi8(check) as u32
+        };
 
-            err_accum |= _mm_movemask_epi8(check) as u32;
-
+        while input.len() >= 16 {
+            err_accum |= invalid_mask(_mm_loadu_si128(input.as_ptr().cast()));
             input = &input[16..];
         }
-
-        err_accum | u32::from(scalar::check_inner(input))
+        if !input.is_empty() {
+            err_accum |= invalid_mask(load_ends(input.as_ptr(), input.len()));
+        }
+        err_accum
     }
 }
 
@@ -713,7 +764,7 @@ pub unsafe fn check_avx2(input: &[u8]) -> bool {
 ///
 /// Processes 64 input bytes (→ 128 hex chars) per iteration, then falls
 /// through to [`encode_avx2_inner`] for the 32–63 byte middle range, and finally
-/// down through SSSE3/scalar for smaller tails.
+/// down through SSSE3 for smaller tails.
 ///
 /// ## Byte-level interleaving via `vpermi2b`
 ///
@@ -788,7 +839,7 @@ unsafe fn encode_avx512_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len
             byte_len -= 64;
         }
 
-        // Tail: fall through to AVX2 for any remaining 32+ bytes, then SSSE3, then scalar.
+        // Tail: fall through to AVX2 for any remaining 32+ bytes, then SSSE3.
         if byte_len > 0 {
             encode_avx2_inner(src, dst, byte_len, upper);
         }
@@ -850,9 +901,8 @@ unsafe fn decode_chunk_512(
 /// Hex-decode `input` into `output` using AVX-512BW.
 ///
 /// Processes 128 hex chars (two `__m512i` loads → 64 output bytes) per
-/// iteration. Inputs under 64 output bytes (including 32-byte digests) bypass
-/// ZMM setup completely and fall through to AVX2/SSSE3/scalar so pre-Ice-Lake
-/// Intel CPUs avoid 512-bit license transitions on short decodes.
+/// iteration. Inputs under 64 output bytes skip this loop and use the
+/// inlined AVX2 and SSSE3 paths, which LLVM may widen to ZMM registers.
 /// Accumulates error bits across all chunks without branching on validity
 /// (constant-time).
 ///
@@ -895,7 +945,7 @@ unsafe fn decode_avx512_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len:
             }
         }
 
-        // Tail: fall through to AVX2, then SSSE3, then scalar.
+        // Tail: fall through to AVX2, then SSSE3.
         if byte_len > 0 {
             err_accum |= u64::from(decode_avx2_impl(src, dst, byte_len));
         }
@@ -948,7 +998,7 @@ pub unsafe fn decode_avx512(src: *const u8, dst: *mut u8, byte_len: usize) -> Re
 /// Reuses the Lemire `delta_check` validation: for each 64-byte chunk,
 /// computes `vm1 + shuffle(delta_check, hash_key)` and checks that
 /// `_mm512_movepi8_mask == 0` (all MSBs clear ⇒ all chars valid).
-/// Falls back to AVX2/SSSE3/scalar for any remaining tail.
+/// Falls back to AVX2/SSSE3 for any remaining tail.
 ///
 /// Accumulates validity across all chunks without early exit (constant-time).
 ///

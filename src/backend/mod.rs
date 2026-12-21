@@ -243,6 +243,32 @@ pub(crate) mod test_support {
             // Check
             assert!(check(&expected_lower), "check rejected valid hex at size {size}");
 
+            // Exercise each position in the overlapping prefix and suffix,
+            // both on its own and after a full AVX-512 decode block.
+            if (1..16).contains(&size) || (65..80).contains(&size) {
+                let mut hex = expected_upper;
+                let tail_start = if size < 16 { 0 } else { 128 };
+                // Backend validators also accept odd character counts.
+                assert!(check(&hex[..hex_len - 1]));
+                for pos in tail_start..hex_len {
+                    let saved = hex[pos];
+                    hex[pos] = 0xff;
+                    assert!(!check(&hex), "check missed position {pos} at size {size}");
+                    if pos < hex_len - 1 {
+                        assert!(
+                            !check(&hex[..hex_len - 1]),
+                            "odd check missed position {pos} at size {size}"
+                        );
+                    }
+                    assert_eq!(
+                        decode(&hex, &mut decoded),
+                        Err(Error::InvalidEncoding),
+                        "decode missed position {pos} at size {size}"
+                    );
+                    hex[pos] = saved;
+                }
+            }
+
             // Invalid input: inject bad byte and verify error
             if hex_len >= 4 {
                 let bad_index = hex_len / 2 + 1; // somewhere in the middle
@@ -263,7 +289,7 @@ pub(crate) mod test_support {
 }
 
 /// SIMD chunk boundary tests — ensures no invalid byte is missed at
-/// the transitions between SIMD chunks and scalar tail processing.
+/// the transitions between SIMD chunks and tail processing.
 #[cfg(test)]
 mod boundary_tests {
     extern crate alloc;

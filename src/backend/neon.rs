@@ -1,7 +1,7 @@
 //! AArch64 NEON hex encoding, decoding, and validation backend.
 //!
 //! Processes 16 bytes at a time (encode/check) or 32 hex characters at a time
-//! (decode), falling back to the scalar backend for any remaining tail bytes.
+//! (decode). Decode and check use bounded prefix and suffix loads for short tails.
 //!
 //! # Encoding algorithm
 //!
@@ -53,14 +53,12 @@
 //!    returns [`InvalidEncoding`]. The public API surfaces only a yes/no
 //!    result — no per-byte error position — so the SIMD pass keeps decoding
 //!    all chunks without short-circuiting (constant-time over the valid path).
-//!    Scalar is only invoked for the trailing `byte_len % 16` bytes that
-//!    don't fill a full 16-byte chunk.
 //!
 //! 5. **Pack**: Use `vuzpq_u8` to deinterleave odd/even nibbles (hi nibbles
 //!    and lo nibbles into separate vectors), then `(hi << 4) | lo` to combine
 //!    them into output bytes.
 //!
-//! 6. Tail bytes (< 32) are handled by the scalar fallback.
+//! 6. The tail uses two overlapping blocks aligned to hex character pairs.
 //!
 //! # Check algorithm
 //!
@@ -71,7 +69,7 @@
 //!
 //! OR the two masks together; every lane is `0xFF` iff valid. AND-accumulate
 //! across chunks and reduce once at exit with `vminvq_u8` (`0xFF` ⇒ all valid).
-//! Tail bytes (< 16) are handled by the scalar fallback.
+//! Tail bytes (< 16) are checked in one vector with repeated input bytes.
 
 #![allow(clippy::doc_overindented_list_items)]
 
@@ -195,6 +193,40 @@ pub unsafe fn encode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize, 
     }
 }
 
+/// Repeat the first and last blocks into 16-byte vectors.
+/// The width `w` is the largest power of two at most `n`, so `w <= n < 2*w`.
+/// The blocks cover all input bytes. Duplicate checks are harmless.
+///
+/// # Safety
+///
+/// `src` must be readable for `n` bytes, 1..=31. Requires NEON.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn load_ends(src: *const u8, n: usize) -> (uint8x16_t, uint8x16_t) {
+    debug_assert!((1..32).contains(&n));
+    // SAFETY: both reads stay inside src[..n]. No alignment is required.
+    unsafe {
+        if n >= 16 {
+            (vld1q_u8(src), vld1q_u8(src.add(n - 16)))
+        } else if n >= 8 {
+            let a = vld1_u8(src);
+            let b = vld1_u8(src.add(n - 8));
+            (vcombine_u8(a, a), vcombine_u8(b, b))
+        } else if n >= 4 {
+            let a = vdupq_n_u32(src.cast::<u32>().read_unaligned());
+            let b = vdupq_n_u32(src.add(n - 4).cast::<u32>().read_unaligned());
+            (vreinterpretq_u8_u32(a), vreinterpretq_u8_u32(b))
+        } else if n >= 2 {
+            let a = vdupq_n_u16(src.cast::<u16>().read_unaligned());
+            let b = vdupq_n_u16(src.add(n - 2).cast::<u16>().read_unaligned());
+            (vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b))
+        } else {
+            let a = vdupq_n_u8(src.read());
+            (a, a)
+        }
+    }
+}
+
 /// NEON hex decoder — processes all bytes without early exit (constant-time).
 ///
 /// Accumulates error bits across all chunks and returns `Err(InvalidEncoding)`
@@ -228,11 +260,7 @@ pub unsafe fn decode_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
     // module-level note in backend/x86.rs.
     let mut acc_check = vdupq_n_u8(0);
 
-    // NEON: 16 output bytes per iteration (32 hex chars).
-    while byte_len >= 16 {
-        // SAFETY: `byte_len >= 16` so `src` is valid for 32 reads.
-        let (v0, v1) = unsafe { (vld1q_u8(src), vld1q_u8(src.add(16))) };
-
+    let decode_chunk = |v0, v1| {
         let nib0 = decode_nibbles_with_consts(v0, c_c6, c_six, c_f0, c_df, c_a, c_ten);
         let nib1 = decode_nibbles_with_consts(v1, c_c6, c_six, c_f0, c_df, c_a, c_ten);
 
@@ -240,11 +268,21 @@ pub unsafe fn decode_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
         // → 112-127 (MSB clear). Invalid (>= 16) → >= 128 (MSB set).
         let check0 = vqaddq_u8(nib0, c_validate);
         let check1 = vqaddq_u8(nib1, c_validate);
-        acc_check = vorrq_u8(acc_check, vorrq_u8(check0, check1));
+        let flags = vorrq_u8(check0, check1);
 
         // Pack: deinterleave hi/lo nibbles, then combine.
         let deinterleaved = vuzpq_u8(nib0, nib1);
         let combined = vorrq_u8(vshlq_n_u8::<4>(deinterleaved.0), deinterleaved.1);
+        (combined, flags)
+    };
+
+    // NEON: 16 output bytes per iteration (32 hex chars).
+    while byte_len >= 16 {
+        // SAFETY: `byte_len >= 16` so `src` is valid for 32 reads.
+        let (v0, v1) = unsafe { (vld1q_u8(src), vld1q_u8(src.add(16))) };
+
+        let (combined, flags) = decode_chunk(v0, v1);
+        acc_check = vorrq_u8(acc_check, flags);
 
         // SAFETY: `byte_len >= 16` guarantees src/dst remain in bounds.
         unsafe {
@@ -255,14 +293,34 @@ pub unsafe fn decode_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
         byte_len -= 16;
     }
 
-    let mut err = vmaxvq_u8(acc_check) & 0x80;
+    if byte_len != 0 {
+        // SAFETY: 2..=30 characters remain. Both loads start on pair boundaries.
+        let (a, b) = unsafe { load_ends(src, 2 * byte_len) };
+        let (packed, flags) = decode_chunk(a, b);
+        acc_check = vorrq_u8(acc_check, flags);
 
-    if byte_len > 0 {
-        // SAFETY: same pointer validity as above.
-        err |= unsafe { scalar::decode_inner(src, dst, byte_len) };
+        // SAFETY: the first and last blocks are each at most byte_len
+        // bytes. The suffix begins at lane 8. Stores agree on any overlap.
+        unsafe {
+            let end = dst.add(byte_len);
+            if byte_len >= 8 {
+                vst1_u8(dst, vget_low_u8(packed));
+                vst1_u8(end.sub(8), vget_high_u8(packed));
+            } else if byte_len >= 4 {
+                let v = vreinterpretq_u32_u8(packed);
+                dst.cast::<u32>().write_unaligned(vgetq_lane_u32::<0>(v));
+                end.sub(4).cast::<u32>().write_unaligned(vgetq_lane_u32::<2>(v));
+            } else if byte_len >= 2 {
+                let v = vreinterpretq_u16_u8(packed);
+                dst.cast::<u16>().write_unaligned(vgetq_lane_u16::<0>(v));
+                end.sub(2).cast::<u16>().write_unaligned(vgetq_lane_u16::<4>(v));
+            } else {
+                dst.write(vgetq_lane_u8::<0>(packed));
+            }
+        }
     }
 
-    err
+    vmaxvq_u8(acc_check) & 0x80
 }
 
 /// Decode hex using NEON, returning an error if any input byte is invalid.
@@ -359,10 +417,14 @@ fn check_inner_neon(mut input: &[u8]) -> u8 {
         input = &input[16..];
     }
 
-    // `vminvq_u8(acc_valid) == 0xFF` iff every lane stayed valid across
-    // every chunk. Bitwise NOT flips to error semantics (0 = ok).
-    let err = !vminvq_u8(acc_valid);
-    err | scalar::check_inner(input)
+    if !input.is_empty() {
+        // SAFETY: 1..=15 bytes remain, so the low halves cover the input.
+        let (a, b) = unsafe { load_ends(input.as_ptr(), input.len()) };
+        let chunk = vcombine_u8(vget_low_u8(a), vget_low_u8(b));
+        acc_valid = vandq_u8(acc_valid, check_chunk(chunk, c_0, c_9, c_20, c_a, c_5));
+    }
+    // Invert the reduced validity mask to return zero for valid input.
+    !vminvq_u8(acc_valid)
 }
 
 /// Raw error-accumulator entry point for CT verification (`ct_valgrind`).
