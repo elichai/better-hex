@@ -14,9 +14,8 @@
 //! 5. Store 32 bytes.
 //!
 //! **AVX2 path** — processes 32 input bytes → 64 hex chars per iteration, same
-//! algorithm but 256-bit. After `vpunpcklbw`/`vpunpckhbw`, a
-//! `vperm2i128` fixup is needed because AVX2 unpack operates within
-//! 128-bit lanes.
+//! algorithm but 256-bit. One `vpermq` on the input arranges the bytes so
+//! the lane-local unpacks produce two consecutive output vectors.
 //!
 //! **AVX-512 VBMI path** — processes 64 input bytes → 128 hex chars per
 //! iteration, using `vpermi2b` (`_mm512_permutex2var_epi8`) to interleave
@@ -175,12 +174,9 @@ pub unsafe fn encode_ssse3(src: *const u8, dst: *mut u8, byte_len: usize, upper:
 /// Processes 32 input bytes (→ 64 hex chars) per iteration, then falls
 /// through to [`encode_ssse3_inner`] for the remaining 1–31 bytes.
 ///
-/// ## Cross-lane fixup
-///
-/// AVX2 `vpunpcklbw`/`vpunpckhbw` operate independently on each 128-bit
-/// lane, producing an interleaving that is correct *within* each lane but
-/// in the wrong lane order. `vperm2i128` with imm8 = `0x20` (lo-lo) and
-/// `0x31` (hi-hi) reassembles the two halves correctly.
+/// The unpacks operate within 128-bit lanes. Permute the four input
+/// qwords to `[0, 2 | 1, 3]` first. The low unpack then emits the hex for
+/// qwords 0 and 1, and the high unpack emits the hex for 2 and 3.
 ///
 /// # Safety
 ///
@@ -197,7 +193,7 @@ unsafe fn encode_avx2_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: 
             let mask_lo = _mm256_set1_epi8(0x0F);
 
             while byte_len >= 32 {
-                let chunk = _mm256_loadu_si256(src.cast());
+                let chunk = _mm256_permute4x64_epi64::<0xD8>(_mm256_loadu_si256(src.cast()));
 
                 // Split nibbles.
                 let lo = _mm256_and_si256(chunk, mask_lo);
@@ -208,15 +204,8 @@ unsafe fn encode_avx2_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: 
                 let hex_hi = _mm256_shuffle_epi8(lut, hi);
 
                 // Interleave within lanes.
-                let interleaved_lo = _mm256_unpacklo_epi8(hex_hi, hex_lo);
-                let interleaved_hi = _mm256_unpackhi_epi8(hex_hi, hex_lo);
-
-                // Cross-lane fixup: reassemble the correct byte order.
-                // interleaved_lo has: [lane0_lo_interleave | lane1_lo_interleave]
-                // interleaved_hi has: [lane0_hi_interleave | lane1_hi_interleave]
-                // We need: [lane0_lo | lane0_hi] then [lane1_lo | lane1_hi]
-                let out0 = _mm256_permute2x128_si256(interleaved_lo, interleaved_hi, 0x20);
-                let out1 = _mm256_permute2x128_si256(interleaved_lo, interleaved_hi, 0x31);
+                let out0 = _mm256_unpacklo_epi8(hex_hi, hex_lo);
+                let out1 = _mm256_unpackhi_epi8(hex_hi, hex_lo);
 
                 // Store 64 bytes (two __m256i).
                 _mm256_storeu_si256(dst.cast(), out0);

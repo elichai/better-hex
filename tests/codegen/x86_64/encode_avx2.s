@@ -12,7 +12,7 @@ encode_avx2:
     vpbroadcastb    ymm1, byte ptr [rip + .LC2]
     .p2align        4
 .LBB5:
-    vmovdqu         ymm2, ymmword ptr [rdi]
+    vpermq          ymm2, ymmword ptr [rdi], 216
     vpsrlw          ymm3, ymm2, 4
     vpand           ymm2, ymm2, ymm1
     vpshufb         ymm2, ymm0, ymm2
@@ -20,9 +20,7 @@ encode_avx2:
     vpshufb         ymm3, ymm0, ymm3
     vpunpcklbw      ymm4, ymm3, ymm2
     vpunpckhbw      ymm2, ymm3, ymm2
-    vinserti128     ymm3, ymm4, xmm2, 1
-    vperm2i128      ymm2, ymm4, ymm2, 49
-    vmovdqu         ymmword ptr [rsi], ymm3
+    vmovdqu         ymmword ptr [rsi], ymm4
     vmovdqu         ymmword ptr [rsi + 32], ymm2
     add             rdi, 32
     add             rsi, 64

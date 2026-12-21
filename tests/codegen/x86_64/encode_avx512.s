@@ -84,22 +84,16 @@ encode_avx512:
 .LBB13:
     vmovdqa         ymm0, ymmword ptr [rip + .LC6]
 .LBB15:
-    vmovdqu         ymm1, ymmword ptr [rdi]
+    vpermq          ymm1, ymmword ptr [rdi], 216
     vpsrlw          ymm2, ymm1, 4
-    vinserti128     ymm3, ymm0, xmm0, 1
-    vinserti128     ymm4, ymm2, xmmword ptr [rdi], 1
-    vmovdqa64       zmm5, zmmword ptr [rip + .LC2]
-    vpand           ymm4, ymm4, ymm5
-    vpshufb         ymm3, ymm3, ymm4
-    vmovdqa         ymm4, ymmword ptr [rip + .LC7]
-    vpermb          zmm3, zmm4, zmm3
-    vinserti64x4    zmm0, zmm0, ymm0, 1
-    vinserti64x4    zmm1, zmm2, ymm1, 1
-    vpandq          zmm1, zmm1, zmm5
-    vpshufb         zmm0, zmm0, zmm1
-    vmovdqa         ymm1, ymmword ptr [rip + .LC8]
-    vpermb          zmm0, zmm1, zmm0
-    vmovdqu         ymmword ptr [rsi], ymm3
+    vpbroadcastb    ymm3, byte ptr [rip + .LC7]
+    vpand           ymm1, ymm1, ymm3
+    vpshufb         ymm1, ymm0, ymm1
+    vpand           ymm2, ymm2, ymm3
+    vpshufb         ymm0, ymm0, ymm2
+    vpunpcklbw      ymm2, ymm0, ymm1
+    vpunpckhbw      ymm0, ymm0, ymm1
+    vmovdqu         ymmword ptr [rsi], ymm2
     vmovdqu         ymmword ptr [rsi + 32], ymm0
     add             rax, -32
     je              .LBB33
@@ -125,7 +119,7 @@ encode_avx512:
     jb              .LBB23
 .LBB21:
     vmovdqu         xmm1, xmmword ptr [rdi]
-    vmovdqa         xmm2, xmmword ptr [rip + .LC9]
+    vmovdqa         xmm2, xmmword ptr [rip + .LC8]
     vpand           xmm3, xmm1, xmm2
     vpshufb         xmm3, xmm0, xmm3
     vpsrlw          xmm1, xmm1, 4
@@ -158,7 +152,7 @@ encode_avx512:
     vpbroadcastw    xmm2, word ptr [rdi + rax - 2]
     vpblendd        xmm1, xmm1, xmm2, 12
 .LBB28:
-    vmovdqa         xmm2, xmmword ptr [rip + .LC9]
+    vmovdqa         xmm2, xmmword ptr [rip + .LC8]
     vpand           xmm3, xmm1, xmm2
     vpshufb         xmm3, xmm0, xmm3
     vpsrlw          xmm1, xmm1, 4
@@ -225,12 +219,7 @@ encode_avx512:
     .byte 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70
 
 .LC7:
-    .byte 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23
-    .byte 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31
+    .byte 15
 
 .LC8:
-    .byte 16, 48, 17, 49, 18, 50, 19, 51, 20, 52, 21, 53, 22, 54, 23, 55
-    .byte 24, 56, 25, 57, 26, 58, 27, 59, 28, 60, 29, 61, 30, 62, 31, 63
-
-.LC9:
     .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
