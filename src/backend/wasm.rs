@@ -16,8 +16,9 @@
 //! two parallel paths (digit and alpha) produce candidate nibble values,
 //! merged via `u8x16_min`. OR the nibble vectors before packing and test
 //! their upper four bits once at exit. This detects invalid bytes anywhere
-//! in the input without short-circuiting. Pack by deinterleaving even and
-//! odd positions, then shifting and ORing.
+//! in the input without short-circuiting. For two vectors, deinterleave
+//! even and odd positions before packing. For 1..=8 output bytes, decode
+//! a single vector and narrow each 16-bit lane to one byte.
 //!
 //! # Validation (`check`)
 //!
@@ -170,23 +171,46 @@ pub unsafe fn decode(mut src: *const u8, mut dst: *mut u8, mut byte_len: usize) 
         byte_len -= 16;
     }
 
-    if byte_len > 0 {
-        // SAFETY: 2..=30 characters remain. Both block widths and offsets
-        // are even, so each block starts on a hex pair. Their decoded bytes
-        // start at offsets 0 and 8 in packed. Store w/2 bytes at each end.
+    if byte_len > 8 {
+        // SAFETY: 18..=30 characters remain. Both loads and stores are in
+        // bounds, and the partially overlapping stores agree.
         unsafe {
-            let (first, last) = load_ends(src, 2 * byte_len);
-            let packed = decode_chunk(first, last);
+            let (a, b) = load_ends(src, 2 * byte_len);
+            let packed = decode_chunk(a, b);
+            v128_store64_lane::<0>(packed, dst.cast());
+            v128_store64_lane::<1>(packed, dst.add(byte_len - 8).cast());
+        }
+    } else if byte_len > 0 {
+        // SAFETY: for 8 output bytes, read exactly 16 characters. For
+        // 1..=7, each block from load_ends fits in 8 bytes and starts on
+        // a hex pair. Keep the prefix and suffix in separate 64-bit halves.
+        unsafe {
+            let input = if byte_len == 8 {
+                v128_load(src.cast())
+            } else {
+                let (a, b) = load_ends(src, 2 * byte_len);
+                u64x2_shuffle::<0, 2>(a, b)
+            };
+            let nibbles = decode_nibbles(input);
+            acc_check = v128_or(acc_check, nibbles);
+
+            // The high digit is the low byte of each little-endian word.
+            // Any invalid bits are already recorded in acc_check.
+            let hi = v128_and(u16x8_shl(nibbles, 4), u16x8_splat(0xF0));
+            let words = v128_or(hi, u16x8_shr(nibbles, 8));
+            let packed = u8x16_narrow_i16x8(words, words);
+
+            // Only the low 8 bytes are needed. For shorter inputs the
+            // suffix starts at byte 4. Both stores fit and agree on overlap.
             let end = dst.add(byte_len);
-            if byte_len >= 8 {
+            if byte_len == 8 {
                 v128_store64_lane::<0>(packed, dst.cast());
-                v128_store64_lane::<1>(packed, end.sub(8).cast());
             } else if byte_len >= 4 {
                 v128_store32_lane::<0>(packed, dst.cast());
-                v128_store32_lane::<2>(packed, end.sub(4).cast());
+                v128_store32_lane::<1>(packed, end.sub(4).cast());
             } else if byte_len >= 2 {
                 v128_store16_lane::<0>(packed, dst.cast());
-                v128_store16_lane::<4>(packed, end.sub(2).cast());
+                v128_store16_lane::<2>(packed, end.sub(2).cast());
             } else {
                 v128_store8_lane::<0>(packed, dst);
             }
