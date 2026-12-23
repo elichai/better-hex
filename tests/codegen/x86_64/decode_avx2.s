@@ -40,118 +40,101 @@ decode_avx2:
     ja              .LBB2
 .LBB3:
     test            rdx, rdx
-    je              .LBB19
-    xor             ecx, ecx
-    cmp             rdx, 15
-    ja              .LBB5
-    cmp             rdx, 8
-    jae             .LBB7
-.LBB8:
-    test            rdx, rdx
-    jne             .LBB9
-    jmp             .LBB18
-.LBB5:
-    vpcmpeqd        xmm0, xmm0, xmm0
-    vpaddb          xmm1, xmm0, xmmword ptr [rdi]
-    vpsrlw          xmm2, xmm1, 4
-    vmovdqa         xmm3, xmmword ptr [rip + .LC4]
-    vpand           xmm2, xmm2, xmm3
-    vmovq           xmm4, qword ptr [rip + .LC5]
-    vpshufb         xmm5, xmm4, xmm2
-    vpaddb          xmm5, xmm5, xmm1
-    vpbroadcastw    xmm6, word ptr [rip + .LC3]
-    vpmaddubsw      xmm5, xmm5, xmm6
-    vpaddb          xmm0, xmm0, xmmword ptr [rdi + 16]
-    vpsrlw          xmm7, xmm0, 4
-    vpand           xmm3, xmm7, xmm3
-    vpshufb         xmm4, xmm4, xmm3
-    vpaddb          xmm4, xmm4, xmm0
-    vpmaddubsw      xmm4, xmm4, xmm6
-    vpackuswb       xmm4, xmm5, xmm4
-    vmovdqu         xmmword ptr [rsi], xmm4
+    je              .LBB20
+    cmp             rdx, 16
+    jb              .LBB7
+    vpcmpeqd        ymm0, ymm0, ymm0
+    vpaddb          ymm0, ymm0, ymmword ptr [rdi]
+    vpsrlw          ymm1, ymm0, 4
+    vpand           ymm1, ymm1, ymmword ptr [rip + .LC4]
+    vmovdqa         ymm2, ymmword ptr [rip + .LC1]
+    vpshufb         ymm2, ymm2, ymm1
+    vpaddb          ymm2, ymm2, ymm0
+    vmovdqa         ymm3, ymmword ptr [rip + .LC2]
+    vpshufb         ymm1, ymm3, ymm1
+    vpaddb          ymm0, ymm1, ymm0
+    vpmaddubsw      ymm0, ymm0, ymmword ptr [rip + .LC5]
+    vpmovmskb       ecx, ymm2
+    or              eax, ecx
+    vextracti128    xmm1, ymm0, 1
+    vpackuswb       xmm0, xmm0, xmm1
+    vmovdqu         xmmword ptr [rsi], xmm0
     add             rdx, -16
-    add             rsi, 16
+    je              .LBB20
     add             rdi, 32
-    vmovq           xmm4, qword ptr [rip + .LC6]
-    vpshufb         xmm3, xmm4, xmm3
-    vpaddb          xmm0, xmm3, xmm0
-    vpshufb         xmm2, xmm4, xmm2
-    vpaddb          xmm1, xmm2, xmm1
-    vpor            xmm0, xmm0, xmm1
-    vpmovmskb       ecx, xmm0
-    cmp             rdx, 8
-    jb              .LBB8
+    add             rsi, 16
 .LBB7:
+    xor             ecx, ecx
+    cmp             rdx, 8
+    jb              .LBB10
     vpcmpeqd        xmm0, xmm0, xmm0
     vpaddb          xmm0, xmm0, xmmword ptr [rdi]
     vpsrlw          xmm1, xmm0, 4
-    vpand           xmm1, xmm1, xmmword ptr [rip + .LC4]
-    vmovq           xmm2, qword ptr [rip + .LC6]
+    vpand           xmm1, xmm1, xmmword ptr [rip + .LC6]
+    vmovq           xmm2, qword ptr [rip + .LC7]
     vpshufb         xmm2, xmm2, xmm1
-    vmovq           xmm3, qword ptr [rip + .LC5]
+    vpaddb          xmm2, xmm2, xmm0
+    vmovq           xmm3, qword ptr [rip + .LC8]
     vpshufb         xmm1, xmm3, xmm1
-    vpaddb          xmm1, xmm1, xmm0
-    vpmaddubsw      xmm1, xmm1, xmmword ptr [rip + .LC7]
-    vpaddb          xmm0, xmm2, xmm0
-    vpmovmskb       r8d, xmm0
-    or              ecx, r8d
-    vpackuswb       xmm0, xmm1, xmm1
+    vpaddb          xmm0, xmm1, xmm0
+    vpmaddubsw      xmm0, xmm0, xmmword ptr [rip + .LC9]
+    vpmovmskb       ecx, xmm2
+    vpackuswb       xmm0, xmm0, xmm0
     vmovq           qword ptr [rsi], xmm0
+    add             rdx, -8
+    je              .LBB19
     add             rdi, 16
     add             rsi, 8
-    add             rdx, -8
-    test            rdx, rdx
-    je              .LBB18
-.LBB9:
+.LBB10:
     cmp             rdx, 3
-    jbe             .LBB10
+    jbe             .LBB11
     vmovq           xmm0, qword ptr [rdi + 2*rdx - 8]
     vmovq           xmm1, qword ptr [rdi]
     vpunpcklqdq     xmm0, xmm1, xmm0
-    jmp             .LBB14
-.LBB10:
+    jmp             .LBB15
+.LBB11:
     cmp             rdx, 1
-    jne             .LBB11
+    jne             .LBB12
     vpbroadcastw    xmm0, word ptr [rdi]
     vpbroadcastw    xmm1, word ptr [rdi + 2*rdx - 2]
-    jmp             .LBB13
-.LBB11:
+    jmp             .LBB14
+.LBB12:
     vpbroadcastd    xmm0, dword ptr [rdi]
     vpbroadcastd    xmm1, dword ptr [rdi + 2*rdx - 4]
-.LBB13:
-    vpblendd        xmm0, xmm0, xmm1, 12
 .LBB14:
+    vpblendd        xmm0, xmm0, xmm1, 12
+.LBB15:
     vpcmpeqd        xmm1, xmm1, xmm1
     vpaddb          xmm0, xmm0, xmm1
     vpsrlw          xmm1, xmm0, 4
-    vpand           xmm1, xmm1, xmmword ptr [rip + .LC4]
-    vmovq           xmm2, qword ptr [rip + .LC6]
+    vpand           xmm1, xmm1, xmmword ptr [rip + .LC6]
+    vmovq           xmm2, qword ptr [rip + .LC7]
     vpshufb         xmm2, xmm2, xmm1
     vpaddb          xmm2, xmm0, xmm2
     vpmovmskb       edi, xmm2
-    vmovq           xmm2, qword ptr [rip + .LC5]
+    vmovq           xmm2, qword ptr [rip + .LC8]
     vpshufb         xmm1, xmm2, xmm1
     vpaddb          xmm0, xmm1, xmm0
-    vpmaddubsw      xmm0, xmm0, xmmword ptr [rip + .LC7]
+    vpmaddubsw      xmm0, xmm0, xmmword ptr [rip + .LC9]
     or              ecx, edi
     vpackuswb       xmm0, xmm0, xmm0
     vpsrldq         xmm1, xmm0, 4
     cmp             rdx, 3
-    jbe             .LBB15
+    jbe             .LBB16
     vmovd           dword ptr [rsi], xmm0
     vmovd           dword ptr [rsi + rdx - 4], xmm1
-    jmp             .LBB18
-.LBB15:
+    jmp             .LBB19
+.LBB16:
     cmp             rdx, 1
-    jne             .LBB17
+    jne             .LBB18
     vpextrb         byte ptr [rsi], xmm0, 0
-    jmp             .LBB18
-.LBB17:
+    jmp             .LBB19
+.LBB18:
     vpextrw         word ptr [rsi], xmm0, 0
     vpextrw         word ptr [rsi + rdx - 2], xmm1, 0
-.LBB18:
-    or              eax, ecx
 .LBB19:
+    or              eax, ecx
+.LBB20:
     test            eax, eax
     setne           al
     vzeroupper
@@ -173,12 +156,20 @@ decode_avx2:
 
 .LC4:
     .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
+    .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
 
 .LC5:
-    .byte 0, 0, 209, 209, 202, 0, 170, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    .byte 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1
+    .byte 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1
 
 .LC6:
-    .byte 240, 224, 209, 71, 58, 160, 26, 128, 0, 0, 0, 0, 0, 0, 0, 0
+    .byte 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15
 
 .LC7:
+    .byte 240, 224, 209, 71, 58, 160, 26, 128, 0, 0, 0, 0, 0, 0, 0, 0
+
+.LC8:
+    .byte 0, 0, 209, 209, 202, 0, 170, 0, 0, 0, 0, 0, 0, 0, 0, 0
+
+.LC9:
     .byte 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1
