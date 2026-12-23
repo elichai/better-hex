@@ -876,16 +876,15 @@ pub unsafe fn encode_avx512(src: *const u8, dst: *mut u8, byte_len: usize, upper
 ///
 /// - The CPU must support AVX-512BW (caller must have `#[target_feature(enable = "avx512bw")]`).
 #[inline(always)]
-unsafe fn decode_chunk_512(
-    chunk: __m512i,
-    delta_check: __m512i,
-    delta_rebase: __m512i,
-    one: __m512i,
-    mask_hi: __m512i,
-    weights: __m512i,
-) -> (__m256i, __m512i) {
+unsafe fn decode_chunk_512(chunk: __m512i) -> (__m256i, __m512i) {
     // SAFETY: caller guarantees AVX-512BW.
     unsafe {
+        let delta_check = _mm512_broadcast_i32x4(decode_delta_check_128());
+        let delta_rebase = _mm512_broadcast_i32x4(decode_delta_rebase_128());
+        let one = _mm512_set1_epi8(1);
+        let mask_hi = _mm512_set1_epi8(0x0F);
+        let weights = _mm512_set1_epi16(0x0110);
+
         let vm1 = _mm512_sub_epi8(chunk, one);
         let hash_key = _mm512_and_si512(_mm512_srli_epi16(vm1, 4), mask_hi);
 
@@ -902,11 +901,26 @@ unsafe fn decode_chunk_512(
     }
 }
 
+/// Decode two possibly overlapping vectors and combine their validation flags.
+///
+/// # Safety
+///
+/// The CPU must support AVX-512BW.
+#[inline(always)]
+unsafe fn decode_pair_512(first: __m512i, last: __m512i) -> (__m256i, __m256i, __m512i) {
+    // SAFETY: caller guarantees AVX-512BW.
+    unsafe {
+        let (decoded0, check0) = decode_chunk_512(first);
+        let (decoded1, check1) = decode_chunk_512(last);
+        (decoded0, decoded1, _mm512_or_si512(check0, check1))
+    }
+}
+
 /// Hex-decode `input` into `output` using AVX-512BW.
 ///
 /// Processes 128 hex chars (two `__m512i` loads → 64 output bytes) per
-/// iteration. Inputs under 64 output bytes skip this loop and use the
-/// inlined AVX2 and SSSE3 paths, which LLVM may widen to ZMM registers.
+/// iteration. For 64–126 remaining characters, use one vector or two
+/// overlapping vectors. Shorter tails use the AVX2 and SSSE3 paths.
 /// Accumulates error bits across all chunks without branching on validity
 /// (constant-time).
 ///
@@ -921,42 +935,51 @@ unsafe fn decode_avx512_impl(mut src: *const u8, mut dst: *mut u8, mut byte_len:
     // SAFETY: all intrinsics below require AVX-512BW (implies AVX-512F),
     // guaranteed by #[target_feature].
     unsafe {
-        let mut err_accum = 0u64;
+        let mut flags = _mm512_setzero_si512();
 
-        if byte_len >= 64 {
-            let mut flags = _mm512_setzero_si512();
-            let delta_check = _mm512_broadcast_i32x4(decode_delta_check_128());
-            let delta_rebase = _mm512_broadcast_i32x4(decode_delta_rebase_128());
-            let one = _mm512_set1_epi8(1);
-            let mask_hi = _mm512_set1_epi8(0x0F);
-            let weights = _mm512_set1_epi16(0x0110);
+        // AVX-512: 64 output bytes per iteration (128 hex chars).
+        while byte_len >= 64 {
+            let chunk0 = _mm512_loadu_si512(src.cast());
+            let chunk1 = _mm512_loadu_si512(src.add(64).cast());
 
-            // AVX-512: 64 output bytes per iteration (128 hex chars).
-            while byte_len >= 64 {
-                let chunk0 = _mm512_loadu_si512(src.cast());
-                let chunk1 = _mm512_loadu_si512(src.add(64).cast());
+            let (decoded0, decoded1, check) = decode_pair_512(chunk0, chunk1);
+            flags = _mm512_or_si512(flags, check);
 
-                let (decoded0, check0) = decode_chunk_512(chunk0, delta_check, delta_rebase, one, mask_hi, weights);
-                let (decoded1, check1) = decode_chunk_512(chunk1, delta_check, delta_rebase, one, mask_hi, weights);
+            _mm256_storeu_si256(dst.cast(), decoded0);
+            _mm256_storeu_si256(dst.add(32).cast(), decoded1);
 
-                flags = _mm512_or_si512(flags, _mm512_or_si512(check0, check1));
-
-                _mm256_storeu_si256(dst.cast(), decoded0);
-                _mm256_storeu_si256(dst.add(32).cast(), decoded1);
-
-                src = src.add(128);
-                dst = dst.add(64);
-                byte_len -= 64;
-            }
-            err_accum = _mm512_movepi8_mask(flags);
+            src = src.add(128);
+            dst = dst.add(64);
+            byte_len -= 64;
         }
 
-        // Tail: fall through to AVX2, then SSSE3.
-        if byte_len > 0 {
-            err_accum |= u64::from(decode_avx2_impl(src, dst, byte_len));
+        if byte_len == 0 {
+            return _mm512_movepi8_mask(flags);
+        }
+        if byte_len < 32 {
+            return _mm512_movepi8_mask(flags) | u64::from(decode_avx2_impl(src, dst, byte_len));
         }
 
-        err_accum
+        if byte_len > 32 {
+            // The first and last vectors cover all 33–63 output bytes.
+            // Both loads start on hex pairs, so stores agree on the overlap.
+            let last = byte_len - 32;
+            let chunk0 = _mm512_loadu_si512(src.cast());
+            let chunk1 = _mm512_loadu_si512(src.add(2 * last).cast());
+
+            let (decoded0, decoded1, check) = decode_pair_512(chunk0, chunk1);
+            flags = _mm512_or_si512(flags, check);
+
+            _mm256_storeu_si256(dst.cast(), decoded0);
+            _mm256_storeu_si256(dst.add(last).cast(), decoded1);
+        } else {
+            // Exactly one unpaired vector (64 hex characters).
+            let chunk = _mm512_loadu_si512(src.cast());
+            let (decoded, check) = decode_chunk_512(chunk);
+            _mm256_storeu_si256(dst.cast(), decoded);
+            flags = _mm512_or_si512(flags, check);
+        }
+        _mm512_movepi8_mask(flags)
     }
 }
 
