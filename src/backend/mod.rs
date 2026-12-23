@@ -318,9 +318,11 @@ mod boundary_tests {
     use super::{check, decode, encode};
     use crate::error::Error;
 
-    /// Decoded sizes around SIMD boundaries. At 48 bytes the AVX2 decoder
-    /// handles a full 32-byte block followed by one unpaired vector.
-    const BOUNDARY_SIZES: [usize; 15] = [15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 127, 128, 129];
+    /// Decoded sizes around single and paired vectors. The 24, 48 and 96
+    /// byte cases exercise a pair followed by one vector at each width.
+    const BOUNDARY_SIZES: &[usize] = &[
+        7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 47, 48, 49, 63, 64, 65, 95, 96, 97, 127, 128, 129,
+    ];
 
     fn encode_hex(input: &[u8]) -> Vec<u8> {
         let mut out = vec![MaybeUninit::uninit(); input.len() * 2];
@@ -333,7 +335,7 @@ mod boundary_tests {
     fn decode_invalid_byte_at_every_position_boundary_sizes() {
         use rand_core::SeedableRng;
         let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(0xb0_ba_b0_b0);
-        for &size in &BOUNDARY_SIZES {
+        for &size in BOUNDARY_SIZES {
             let input = fill_input(&mut rng, size);
             let hex = encode_hex(&input);
             let hex_len = hex.len();
@@ -370,7 +372,7 @@ mod boundary_tests {
     fn encode_decode_roundtrip_boundary_sizes() {
         use rand_core::SeedableRng;
         let mut rng = rand_xoshiro::Xoshiro256PlusPlus::seed_from_u64(0xb0_ba_b0_b0);
-        for &size in &BOUNDARY_SIZES {
+        for &size in BOUNDARY_SIZES {
             let input = fill_input(&mut rng, size);
             let hex_len = size * 2;
 
