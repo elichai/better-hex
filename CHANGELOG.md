@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2](https://github.com/elichai/better-hex/compare/v1.2.1...v1.2.2) - 2026-12-23
+
+### Other
+
+- decode one remaining 32-character vector with AVX2 ([#58](https://github.com/elichai/better-hex/pull/58))
+
 ## [1.2.1](https://github.com/elichai/better-hex/compare/v1.2.0...v1.2.1) - 2026-12-21
 
 ### Fixed
