@@ -55,7 +55,8 @@
 //!    and lo nibbles into separate vectors), then `(hi << 4) | lo` to combine
 //!    them into output bytes.
 //!
-//! 6. The tail uses two overlapping blocks aligned to hex character pairs.
+//! 6. Decode up to 16 remaining hex characters in one vector. Overlapping
+//!    prefix and suffix blocks always begin on hex character pairs.
 //!
 //! # Check algorithm
 //!
@@ -284,27 +285,57 @@ pub unsafe fn decode_inner(mut src: *const u8, mut dst: *mut u8, mut byte_len: u
         byte_len -= 16;
     }
 
-    if byte_len != 0 {
-        // SAFETY: 2..=30 characters remain. Both loads start on pair boundaries.
-        let (a, b) = unsafe { load_ends(src, 2 * byte_len) };
-        let (packed, flags) = decode_chunk(a, b);
+    if byte_len == 0 {
+        return vmaxvq_u8(acc_check) & 0x80;
+    }
+
+    if byte_len > 8 {
+        // SAFETY: 18..=30 hex characters remain. Both 16-byte loads start
+        // on pair boundaries, and the two 8-byte stores agree on overlap.
+        unsafe {
+            let (a, b) = load_ends(src, 2 * byte_len);
+            let (packed, flags) = decode_chunk(a, b);
+            acc_check = vorrq_u8(acc_check, flags);
+            vst1_u8(dst, vget_low_u8(packed));
+            vst1_u8(dst.add(byte_len - 8), vget_high_u8(packed));
+        }
+    } else {
+        // SAFETY: 16 characters fill one vector. For 8..=14, load 8
+        // characters at each end. For 2, repeat the only pair. For 4 or
+        // 6, load_ends repeats the first and last 4 characters. All loads
+        // stay in bounds and begin on pair boundaries.
+        let chunk = unsafe {
+            if byte_len == 8 {
+                vld1q_u8(src)
+            } else if byte_len >= 4 {
+                vcombine_u8(vld1_u8(src), vld1_u8(src.add(2 * byte_len - 8)))
+            } else if byte_len == 1 {
+                vreinterpretq_u8_u16(vdupq_n_u16(src.cast::<u16>().read_unaligned()))
+            } else {
+                let (a, b) = load_ends(src, 2 * byte_len);
+                vcombine_u8(vget_low_u8(a), vget_low_u8(b))
+            }
+        };
+        // Reuse the paired decoder with identical inputs. LLVM folds the
+        // duplicate work and we only need the low half of the result.
+        let (packed, flags) = decode_chunk(chunk, chunk);
         acc_check = vorrq_u8(acc_check, flags);
 
-        // SAFETY: the first and last blocks are each at most byte_len
-        // bytes. The suffix begins at lane 8. Stores agree on any overlap.
+        // SAFETY: store 8 bytes for a full vector. For shorter tails the
+        // prefix and suffix start at bytes 0 and 4 of packed. Each store
+        // fits in byte_len and overlapping bytes agree.
         unsafe {
             let end = dst.add(byte_len);
-            if byte_len >= 8 {
+            if byte_len == 8 {
                 vst1_u8(dst, vget_low_u8(packed));
-                vst1_u8(end.sub(8), vget_high_u8(packed));
             } else if byte_len >= 4 {
                 let v = vreinterpretq_u32_u8(packed);
                 dst.cast::<u32>().write_unaligned(vgetq_lane_u32::<0>(v));
-                end.sub(4).cast::<u32>().write_unaligned(vgetq_lane_u32::<2>(v));
+                end.sub(4).cast::<u32>().write_unaligned(vgetq_lane_u32::<1>(v));
             } else if byte_len >= 2 {
                 let v = vreinterpretq_u16_u8(packed);
                 dst.cast::<u16>().write_unaligned(vgetq_lane_u16::<0>(v));
-                end.sub(2).cast::<u16>().write_unaligned(vgetq_lane_u16::<4>(v));
+                end.sub(2).cast::<u16>().write_unaligned(vgetq_lane_u16::<2>(v));
             } else {
                 dst.write(vgetq_lane_u8::<0>(packed));
             }
